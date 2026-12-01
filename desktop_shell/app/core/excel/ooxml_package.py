@@ -9,6 +9,7 @@ from __future__ import annotations
 import posixpath
 import zipfile
 from dataclasses import dataclass, field
+from typing import BinaryIO
 from xml.etree import ElementTree as ET
 
 from app.core.excel import ooxml_safety
@@ -97,10 +98,11 @@ def _read_member(archive: zipfile.ZipFile, name: str) -> bytes:
     return data
 
 
-def resolve_worksheet(path: str, sheet_name: str) -> WorksheetResolution:
+def resolve_worksheet(path: str | BinaryIO, sheet_name: str) -> WorksheetResolution:
     """Resolve the worksheet part of the sheet named `sheet_name` in the workbook package at `path`.
 
-    Raises OoxmlPackageError for every case that cannot be proven unique and valid. Never reads by sheet order.
+    `path` may be a file path or a seekable binary stream holding the package. Raises OoxmlPackageError for every
+    case that cannot be proven unique and valid. Never reads by sheet order.
     """
     try:
         archive = zipfile.ZipFile(path)

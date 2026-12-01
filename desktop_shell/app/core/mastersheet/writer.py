@@ -10,10 +10,10 @@ import datetime as _dt
 import math
 import re
 from dataclasses import dataclass, field
-from xml.sax.saxutils import escape
 
 from app.core.mastersheet.document import CellState, MasterSheetDocument
 from app.core.mastersheet.models import ValueType, column_letter
+from app.core.mastersheet.shared_strings import SharedStringsError, SharedStringTable, text_element
 
 ERR_SET_INVALID = "CHANGE_SET_INVALID"
 ERR_NOT_DIRTY = "NOT_DIRTY"
@@ -23,6 +23,7 @@ ERR_MISSING_ROW = "MISSING_ROW"
 ERR_BAD_VALUE = "BAD_VALUE"
 ERR_CELL_NOT_FOUND = "CELL_NOT_FOUND"
 ERR_CELL_AMBIGUOUS = "CELL_AMBIGUOUS"
+ERR_UNSUPPORTED_SOURCE = "UNSUPPORTED_SOURCE_TYPE"
 
 # Excel stores serial dates as days from the epoch; 1900 system counts 1900-02-29 that never existed.
 _EPOCH_1900 = _dt.datetime(1899, 12, 30)
@@ -30,7 +31,13 @@ _EPOCH_1904 = _dt.datetime(1904, 1, 1)
 # Dates before this are not reliably representable in the 1900 system (Excel's phantom 1900-02-29 shifts them).
 _MIN_1900_DATE = _dt.datetime(1900, 3, 1)
 
+# Characters XML 1.0 cannot store, plus CR (XML parsers normalize it to LF, so it would not round-trip).
+_UNSTORABLE_TEXT = re.compile("[\x00-\x08\x0b\x0c\x0d\x0e-\x1f\ufffe\uffff\ud800-\udfff]")
+# Source cell types whose stored value is rewritten safely. b (boolean), e (error) and str (formula text) are refused.
+_REWRITABLE_SOURCE_TYPES = frozenset({None, "n", "s", "inlineStr"})
+
 _CELL_OPEN = r'<c\s+r="%s"(?P<attrs>[^>]*?)(?P<close>/>|>)'
+_CHILD_VALUE = re.compile(r"<v\b[^>]*/>|<v\b[^>]*>.*?</v>|<is\b[^>]*/>|<is\b[^>]*>.*?</is>", re.DOTALL)
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,8 +59,12 @@ class PatchResult:
     ok: bool
     worksheet_xml: str = ""
     issues: tuple[PatchIssue, ...] = ()
-    patched_coordinates: tuple[str, ...] = ()
+    patched_coordinates: tuple[str, ...] = field(default_factory=tuple)
     warnings: tuple[str, ...] = field(default_factory=tuple)
+    # New sharedStrings part text, or None when the part is unchanged (or the workbook has no shared strings part).
+    shared_strings_xml: str | None = None
+    shared_string_count_delta: int = 0
+    appended_shared_strings: int = 0
 
 
 def validate_change_set(
@@ -113,6 +124,8 @@ def _check_value(coordinate: str, state: CellState, date1904: bool = False) -> P
     if state.value_type in (ValueType.TEXT, ValueType.BLANK):
         if not isinstance(value, str):
             return PatchIssue(coordinate, ERR_BAD_VALUE, "Text is required.")
+        if _UNSTORABLE_TEXT.search(value):
+            return PatchIssue(coordinate, ERR_BAD_VALUE, "The text contains characters that cannot be stored.")
         return None
     return PatchIssue(coordinate, ERR_BAD_VALUE, "This value cannot be written.")
 
@@ -129,43 +142,108 @@ def excel_serial(value: _dt.datetime, date1904: bool) -> float:
     return serial
 
 
-def patch_worksheet(worksheet_xml: str, document: MasterSheetDocument, date1904: bool = False) -> PatchResult:
-    """Validate the whole dirty set, then splice each edited cell. Any issue returns the set unchanged."""
+@dataclass(frozen=True, slots=True)
+class _Located:
+    """A validated target cell: its span in the worksheet XML and the parts that survive a rewrite."""
+
+    state: CellState
+    start: int
+    end: int
+    open_part: str  # start tag without its closing '>' or '/>'
+    inner: str  # children between the start tag and </c>; empty for a self-closing cell
+    source_type: str | None
+
+
+def patch_worksheet(
+    worksheet_xml: str,
+    document: MasterSheetDocument,
+    date1904: bool = False,
+    shared_strings_xml: str | None = None,
+) -> PatchResult:
+    """Validate the whole dirty set and locate every target before any splice. Any issue returns no XML.
+
+    With `shared_strings_xml`, text is written as shared-string references; without it, text is written inline.
+    """
     plan, issues = validate_change_set(document, date1904)
     if issues:
         return PatchResult(ok=False, issues=issues)
     if plan is None:
         return PatchResult(ok=True, worksheet_xml=worksheet_xml)
 
-    xml = worksheet_xml
-    patched: list[str] = []
+    located: list[_Located] = []
+    failures: list[PatchIssue] = []
     for state in plan.edits:
-        xml, failure = _splice_cell(xml, state, date1904)
-        if failure is not None:
-            return PatchResult(ok=False, issues=(failure,))
-        patched.append(state.coordinate)
-    return PatchResult(ok=True, worksheet_xml=xml, patched_coordinates=tuple(patched))
+        found = _locate(worksheet_xml, state)
+        if isinstance(found, PatchIssue):
+            failures.append(found)
+        else:
+            located.append(found)
+    if failures:
+        return PatchResult(ok=False, issues=tuple(failures))
+
+    text_edits = [item for item in located if isinstance(item.state.current_value, str)]
+    # Every text edit becomes a reference; every edited cell that was a shared-string reference stops being one.
+    count_delta = len(text_edits) - sum(1 for item in located if item.source_type == "s")
+
+    indexes: dict[str, int] = {}
+    new_sst: str | None = None
+    appended = 0
+    if shared_strings_xml is not None:
+        try:
+            edit = SharedStringTable(shared_strings_xml).with_changes(
+                [item.state.current_value for item in text_edits], count_delta
+            )
+        except SharedStringsError as error:
+            return PatchResult(ok=False, issues=(PatchIssue("", ERR_BAD_VALUE, str(error)),))
+        indexes = {item.state.coordinate: index for item, index in zip(text_edits, edit.indexes)}
+        appended = edit.appended
+        new_sst = edit.xml if edit.xml != shared_strings_xml else None
+
+    xml = worksheet_xml
+    for item in sorted(located, key=lambda entry: entry.start, reverse=True):
+        replacement = _render_cell(item, date1904, indexes.get(item.state.coordinate))
+        xml = xml[: item.start] + replacement + xml[item.end:]
+    return PatchResult(
+        ok=True,
+        worksheet_xml=xml,
+        patched_coordinates=tuple(state.coordinate for state in plan.edits),
+        shared_strings_xml=new_sst,
+        shared_string_count_delta=count_delta if shared_strings_xml is not None else 0,
+        appended_shared_strings=appended,
+    )
 
 
-def _splice_cell(xml: str, state: CellState, date1904: bool) -> tuple[str, PatchIssue | None]:
+def _locate(xml: str, state: CellState) -> _Located | PatchIssue:
     coordinate = state.coordinate
-    pattern = re.compile(_CELL_OPEN % re.escape(coordinate))
-    matches = list(pattern.finditer(xml))
+    matches = list(re.finditer(_CELL_OPEN % re.escape(coordinate), xml))
     if len(matches) > 1:
-        return xml, PatchIssue(coordinate, ERR_CELL_AMBIGUOUS, "The cell appears more than once in the worksheet.")
+        return PatchIssue(coordinate, ERR_CELL_AMBIGUOUS, "The cell appears more than once in the worksheet.")
     if not matches:
-        return xml, PatchIssue(coordinate, ERR_CELL_NOT_FOUND, "The cell is not in the worksheet XML.")
+        return PatchIssue(coordinate, ERR_CELL_NOT_FOUND, "The cell is not in the worksheet XML.")
     match = matches[0]
     end = _cell_end(xml, match)
     if end is None:
-        return xml, PatchIssue(coordinate, ERR_CELL_NOT_FOUND, "The cell element is malformed.")
+        return PatchIssue(coordinate, ERR_CELL_NOT_FOUND, "The cell element is malformed.")
     original = xml[match.start():end]
     if "<f" in original:
-        return xml, PatchIssue(coordinate, "FORMULA_CELL", "Formula cells are never written.")
+        return PatchIssue(coordinate, "FORMULA_CELL", "Formula cells are never written.")
     if "<hyperlink" in original:
-        return xml, PatchIssue(coordinate, "HYPERLINK_CELL", "Hyperlink cells are never written.")
-    replacement = _render_cell(match, original, state, date1904)
-    return xml[: match.start()] + replacement + xml[end:], None
+        return PatchIssue(coordinate, "HYPERLINK_CELL", "Hyperlink cells are never written.")
+    source_type = _attr(match.group("attrs"), "t")
+    if source_type not in _REWRITABLE_SOURCE_TYPES:
+        return PatchIssue(coordinate, ERR_UNSUPPORTED_SOURCE, "This stored cell type cannot be rewritten.")
+    close = match.group("close")
+    start_tag = match.group(0)
+    open_part = start_tag[: -len(close)]
+    inner = "" if close == "/>" else original[len(start_tag): -len("</c>")]
+    return _Located(
+        state=state,
+        start=match.start(),
+        end=end,
+        open_part=open_part,
+        inner=inner,
+        source_type=source_type,
+    )
 
 
 def _cell_end(xml: str, match: re.Match[str]) -> int | None:
@@ -177,18 +255,34 @@ def _cell_end(xml: str, match: re.Match[str]) -> int | None:
     return close + len("</c>")
 
 
-def _render_cell(match: re.Match[str], original: str, state: CellState, date1904: bool) -> str:
-    coordinate = state.coordinate
-    style = _attr(match.group("attrs"), "s")
-    style_attr = f' s="{style}"' if style is not None else ""
-    value = state.current_value
+def _render_cell(item: _Located, date1904: bool, shared_index: int | None) -> str:
+    """Rebuild one cell: keep every start-tag attribute except `t`, and keep children other than `v` and `is`."""
+    value = item.state.current_value
+    children = _CHILD_VALUE.sub("", item.inner)
+    open_part = _set_type(item.open_part, None)
     if value is None:
-        return f'<c r="{coordinate}"{style_attr}/>'
-    if isinstance(value, str):
-        return f'<c r="{coordinate}"{style_attr} t="inlineStr"><is><t xml:space="preserve">{escape(value)}</t></is></c>'
-    if isinstance(value, _dt.datetime):
-        return f'<c r="{coordinate}"{style_attr}><v>{excel_serial(value, date1904)}</v></c>'
-    return f'<c r="{coordinate}"{style_attr}><v>{repr(value) if isinstance(value, float) else value}</v></c>'
+        body = ""
+    elif isinstance(value, str):
+        if shared_index is not None:
+            open_part = _set_type(item.open_part, "s")
+            body = f"<v>{shared_index}</v>"
+        else:
+            open_part = _set_type(item.open_part, "inlineStr")
+            body = f"<is>{text_element(value)}</is>"
+    elif isinstance(value, _dt.datetime):
+        body = f"<v>{excel_serial(value, date1904)}</v>"
+    else:
+        body = f"<v>{repr(value) if isinstance(value, float) else value}</v>"
+    body += children
+    if not body:
+        return open_part + "/>"
+    return open_part + ">" + body + "</c>"
+
+
+def _set_type(open_part: str, cell_type: str | None) -> str:
+    """Replace only the `t` attribute; every other attribute keeps its original text and order."""
+    stripped = re.sub(r'\st="[^"]*"', "", open_part, count=1)
+    return stripped if cell_type is None else f'{stripped} t="{cell_type}"'
 
 
 def _attr(attrs: str, name: str) -> str | None:

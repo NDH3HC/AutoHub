@@ -9,6 +9,8 @@ from PySide6.QtWidgets import QFrame, QScrollArea, QSizePolicy, QVBoxLayout, QWi
 from app.ecu_info.pages import EcuInfoSession, OverviewPage as EcuInfoOverviewPage, ResultsPage as EcuInfoVariantsPage
 from app.hw_info.pages import HwInfoPage, HwInfoSession
 from app.kom_info.pages import KoMInfoPage, KoMInfoSession
+from app.mastersheet.pages import MasterSheetPage
+from app.mastersheet.view_model import MasterSheetViewModel
 from app.models import ModuleDefinition, NavigationEntry
 from app.system_matrix.pages import SystemMatrixPage, SystemMatrixSession
 from app.testing.excel_pages import ExcelSession, build_test_pages
@@ -52,6 +54,7 @@ def build_test_module(navigate: NavigateFn) -> ModuleDefinition:
     system_matrix_session = SystemMatrixSession()
     hw_info_session = HwInfoSession()
     kom_info_session = KoMInfoSession()
+    mastersheet_view_model = MasterSheetViewModel()
 
     def page_factory(module: ModuleDefinition, entry: NavigationEntry) -> QWidget:
         if entry.key == "ecu_info":
@@ -62,6 +65,8 @@ def build_test_module(navigate: NavigateFn) -> ModuleDefinition:
             return HwInfoPage(hw_info_session)
         if entry.key == "kom_info":
             return KoMInfoPage(kom_info_session)
+        if entry.key == "mastersheet":
+            return MasterSheetPage(mastersheet_view_model)
         return build_test_pages(module, entry, session, navigate, pptx_session)
 
     return ModuleDefinition(
@@ -76,6 +81,7 @@ def build_test_module(navigate: NavigateFn) -> ModuleDefinition:
             NavigationEntry(key="system_matrix", label="System Matrix", icon="list"),
             NavigationEntry(key="hw_info", label="HW Info", icon="list"),
             NavigationEntry(key="kom_info", label="KoM Info", icon="list"),
+            NavigationEntry(key="mastersheet", label="MasterSheet", icon="list"),
         ),
         page_factory=page_factory,
     )

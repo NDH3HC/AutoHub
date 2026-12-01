@@ -131,8 +131,9 @@ def _summary_values(page: KoMInfoPage) -> dict[str, str]:
 
 def test_kom_info_is_the_last_view_under_test(qapp) -> None:
     module = build_test_module(lambda _module, _entry: None)
-    assert module.navigation[-1].key == "kom_info"
-    assert module.navigation[-1].label == "KoM Info"
+    assert module.navigation[-2].key == "kom_info"
+    assert module.navigation[-2].label == "KoM Info"
+    assert module.navigation[-1].key == "mastersheet"
 
 
 def test_kom_info_page_is_built_by_the_test_module_factory(qapp) -> None:

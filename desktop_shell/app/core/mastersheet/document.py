@@ -142,6 +142,33 @@ class MasterSheetDocument:
         state.error = ""
         return EditResult(ok=True, coordinate=state.coordinate, changed=False)
 
+    def mark_saved(self, snapshot: WorkbookSnapshot) -> None:
+        """Adopt a re-read snapshot of the file just written: its typed values become the new originals.
+
+        Call only after the written file has been verified. The cell layout must match the open document.
+        """
+        fresh_editable = {
+            (cell.row, cell.column)
+            for row in snapshot.model.rows
+            for cell in row.cells
+            if cell.editable
+        }
+        if fresh_editable != set(self.cells):
+            raise ValueError("The saved file's editable layout does not match the open document.")
+        for row in snapshot.model.rows:
+            for cell in row.cells:
+                state = self.cells.get((cell.row, cell.column))
+                if state is None:
+                    continue
+                state.original_value = cell.raw_value
+                state.current_value = cell.raw_value
+                state.dirty = False
+                state.invalid = False
+                state.error = ""
+        self.model = snapshot.model
+        self.snapshot = snapshot
+        self.source_path = snapshot.path
+
     def _rejection(self, row: int, column: int) -> tuple[str, str] | None:
         """The first rule that forbids editing this address, or None when the cell is editable."""
         model_row = next((r for r in self.model.rows if r.row_number == row), None)

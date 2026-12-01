@@ -126,7 +126,7 @@ def test_ecu_info_is_a_test_navigation_entry_after_the_existing_three() -> None:
     from app.testing.module import build_test_module
 
     module = build_test_module(lambda _module, _entry: None)
-    assert [entry.key for entry in module.navigation] == ["overview", "suites", "results", "ecu_info", "system_matrix", "hw_info", "kom_info"]
+    assert [entry.key for entry in module.navigation] == ["overview", "suites", "results", "ecu_info", "system_matrix", "hw_info", "kom_info", "mastersheet"]
     assert [entry.label for entry in module.navigation][3] == "ECU Info"
 
 

@@ -39,7 +39,6 @@ KNOWN_FIELDS: dict[str, str] = {
 EDITABLE_KEYS: frozenset[str] = frozenset(
     {
         "date",
-        "requirement_or_implementation",
         "project_name",
         "project_no",
         "sop",

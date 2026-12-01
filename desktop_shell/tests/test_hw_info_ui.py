@@ -89,9 +89,10 @@ def _page(qapp) -> HwInfoPage:
 def test_hw_info_appears_under_test_navigation_before_kom_info() -> None:
     module = build_test_module(lambda _module, _entry: None)
 
-    assert module.navigation[-2].key == "hw_info"
-    assert module.navigation[-2].label == "HW Info"
-    assert module.navigation[-1].key == "kom_info"
+    assert module.navigation[-3].key == "hw_info"
+    assert module.navigation[-3].label == "HW Info"
+    assert module.navigation[-2].key == "kom_info"
+    assert module.navigation[-1].key == "mastersheet"
 
 
 def test_hw_info_page_is_built_from_the_test_module_factory(qapp) -> None:
