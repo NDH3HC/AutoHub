@@ -107,7 +107,7 @@ A. Keep-running ON, click X: the window disappears, the process and tray icon st
    the tip once.
 B. Click the tray icon: the same window returns on the same page, with the same history and pin state.
 C. Repeat close and restore 5 times: one tray icon, one window, and no duplicated pages.
-D. Tray > Exit AutoHub: the process ends and the tray icon disappears.
+D. Tray > Quit AutoHub: the process ends and the tray icon disappears.
 E. Keep-running OFF, click X: the app exits normally.
 F. Pin ON, close to tray, restore: still pinned, and the title-bar pin indicator matches.
 G. Restart AutoHub: the keep-running and content-open preferences persist.

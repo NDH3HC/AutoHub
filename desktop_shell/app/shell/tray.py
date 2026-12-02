@@ -1,10 +1,12 @@
-"""System tray icon for keep-running mode: one icon with Open and Exit actions."""
+"""System tray icon for keep-running mode: one icon with Open and Quit AutoHub actions."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QAction, QIcon
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
+
+from app.theme.tokens import METRICS
 
 TOOLTIP = "AutoHub"
 NOTICE_TITLE = "AutoHub is still running"
@@ -23,12 +25,17 @@ class TrayController(QObject):
         self._tray.setToolTip(TOOLTIP)
         self._shown = False
         self._menu = QMenu()
-        self._open = QAction("Open AutoHub", self._menu)
+        self._menu.setObjectName("trayMenu")
+        self._menu.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._open = QAction("Open", self._menu)
         self._open.triggered.connect(lambda _checked=False: self.restoreRequested.emit())
-        self._exit = QAction("Exit AutoHub", self._menu)
+        self._exit = QAction("Quit AutoHub", self._menu)
         self._exit.triggered.connect(lambda _checked=False: self.exitRequested.emit())
         self._menu.addAction(self._open)
+        self._menu.addSeparator()
         self._menu.addAction(self._exit)
+        self._menu.aboutToShow.connect(self._fit_menu_width)
+        self._fit_menu_width()
         self._tray.setContextMenu(self._menu)
         self._tray.activated.connect(self._on_activated)
 
@@ -48,6 +55,19 @@ class TrayController(QObject):
     @property
     def exit_action(self) -> QAction:
         return self._exit
+
+    @property
+    def menu(self) -> QMenu:
+        return self._menu
+
+    def _fit_menu_width(self) -> None:
+        """Uses the compact target width and widens only when the longest label needs more room."""
+        self._menu.ensurePolished()
+        fm = self._menu.fontMetrics()
+        longest = max(fm.horizontalAdvance(action.text()) for action in (self._open, self._exit))
+        frame = 2 * (METRICS.tray_menu_padding + 1)
+        content = longest + 2 * METRICS.tray_menu_item_padding_x + frame
+        self._menu.setMinimumWidth(max(METRICS.tray_menu_min_width, content))
 
     def show(self) -> None:
         self._shown = True

@@ -29,6 +29,15 @@ QMenu#moreMenu::item { background: transparent; padding: 10px; border-radius: ${
 QMenu#moreMenu::item:selected { background: $hover_bg; color: $text_primary; }
 QMenu#moreMenu::icon { padding-left: 6px; }
 QMenu#moreMenu::separator { height: 1px; background: $border; margin: 5px 8px; }
+QMenu#trayMenu {
+    background: $card_bg; color: $text_primary; border: 1px solid $border_strong;
+    border-radius: ${card_radius}px; padding: ${tray_menu_padding}px;
+}
+QMenu#trayMenu::item {
+    background: transparent; padding: ${tray_menu_item_padding_y}px ${tray_menu_item_padding_x}px; border-radius: ${control_radius}px;
+}
+QMenu#trayMenu::item:selected { background: $hover_bg; color: $text_primary; }
+QMenu#trayMenu::separator { height: 1px; background: $border; margin: 4px 6px; }
 QPushButton#historyButton:disabled { qproperty-iconColor: $icon_disabled; }
 QPushButton#titleToggle { background: transparent; border: 1px solid transparent; border-radius: ${control_radius}px; qproperty-iconColor: $icon; }
 QPushButton#titleToggle:hover { background: $hover_bg; }

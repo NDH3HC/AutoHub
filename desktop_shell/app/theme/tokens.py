@@ -60,6 +60,10 @@ class Metrics:
     account_avatar_radius: int = 24
     account_flyout_width: int = 320
     account_flyout_padding: int = 16
+    tray_menu_min_width: int = 150
+    tray_menu_item_padding_x: int = 16
+    tray_menu_item_padding_y: int = 11
+    tray_menu_padding: int = 4
 
 
 METRICS = Metrics()

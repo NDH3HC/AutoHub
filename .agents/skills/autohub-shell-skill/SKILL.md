@@ -188,7 +188,7 @@ closeEvent(event)
 - A left click or double click on the icon calls `restore_from_tray()`. It clears the minimized bit, calls
   `show()`, `raise_()`, and `activateWindow()`. The same window is reused, so module, page, history, geometry,
   and pin state survive.
-- The tray context menu has `Open AutoHub` and `Exit AutoHub`. Exit calls `request_exit()`, which sets
+- The tray context menu has `Open` and `Quit AutoHub`, separated by one line. Quit calls `request_exit()`, which sets
   `_explicit_exit` before `close()`. `closeEvent` then accepts the close, so the explicit path never reaches
   the hide-to-tray branch.
 - The tray tip appears once: `main.py` checks `keep_running_notice_shown`, shows the notice, and stores the flag.
