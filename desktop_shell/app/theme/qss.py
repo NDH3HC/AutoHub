@@ -20,13 +20,15 @@ QPushButton#historyButton, QPushButton#moreButton, QPushButton#pinButton, QPushB
 }
 QPushButton#historyButton:hover, QPushButton#moreButton:hover, QPushButton#pinButton:hover, QPushButton#windowControl:hover { background: $hover_bg; }
 QPushButton#historyButton:pressed, QPushButton#moreButton:pressed, QPushButton#pinButton:pressed, QPushButton#windowControl:pressed { background: $pressed_bg; }
+QPushButton#pinButton { qproperty-iconColor: $accent; }
 QMenu#moreMenu {
     background: $card_bg; color: $text_primary; border: 1px solid $border_strong;
     border-radius: ${card_radius}px; padding: 5px;
 }
-QMenu#moreMenu::item { background: transparent; padding: 10px 16px 10px 12px; border-radius: ${control_radius}px; }
+QMenu#moreMenu::item { background: transparent; padding: 10px; border-radius: ${control_radius}px; }
 QMenu#moreMenu::item:selected { background: $hover_bg; color: $text_primary; }
 QMenu#moreMenu::icon { padding-left: 6px; }
+QMenu#moreMenu::separator { height: 1px; background: $border; margin: 5px 8px; }
 QPushButton#historyButton:disabled { qproperty-iconColor: $icon_disabled; }
 QPushButton#titleToggle { background: transparent; border: 1px solid transparent; border-radius: ${control_radius}px; qproperty-iconColor: $icon; }
 QPushButton#titleToggle:hover { background: $hover_bg; }
@@ -35,6 +37,19 @@ QPushButton#titleToggle[active="true"] { background: $selected_bg; border: 1px s
 QPushButton#titleToggle[active="true"]:hover { background: $hover_bg; }
 QPushButton#closeControl:hover { background: $danger; qproperty-iconColor: #ffffff; }
 QPushButton#closeControl:pressed { background: $danger_pressed; qproperty-iconColor: #ffffff; }
+QPushButton#accountButton { background: transparent; border: none; border-radius: ${account_button_radius}px; qproperty-iconColor: $icon; }
+QPushButton#accountButton:hover { background: $hover_bg; }
+QPushButton#accountButton:pressed { background: $pressed_bg; }
+QPushButton#accountButton:focus { border: 1px solid $focus_border; }
+QPushButton#accountButton[open="true"] { background: $selected_bg; border: 1px solid $border_strong; }
+QFrame#accountFlyout { background: $card_bg; border: 1px solid $border_strong; border-radius: ${card_radius}px; }
+QLabel#accountOrganization { color: $text_muted; font-size: ${font_size_caption}px; font-weight: 600; }
+QLabel#accountName { color: $text_primary; font-size: ${font_size_heading}px; font-weight: 600; }
+QLabel#accountDetail { color: $text_secondary; font-size: ${font_size_caption}px; }
+QLabel#accountNotice { color: $text_muted; font-size: ${font_size_caption}px; }
+QPushButton#accountViewLink { background: transparent; border: none; color: $accent; padding: 0px; text-align: left; qproperty-iconColor: $accent; }
+QPushButton#accountViewLink:hover { color: $text_primary; }
+QPushButton#accountViewLink:focus { border: 1px solid $focus_border; border-radius: ${control_radius}px; }
 
 QFrame#searchBox { background: $input_bg; border: 1px solid $input_border; border-radius: ${surface_radius}px; }
 QFrame#searchBox:hover { background: $input_focus_bg; }

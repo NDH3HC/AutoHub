@@ -15,6 +15,7 @@ class Metrics:
     title_bar_height: int = 48
     title_control_width: int = 46
     title_control_height: int = 32
+    title_action_size: int = 32
     history_button_size: int = 28
     history_icon_size: int = 16
     window_control_icon_size: int = 14
@@ -53,6 +54,12 @@ class Metrics:
     window_height: int = 800
     window_radius: int = 7
     window_border_width: int = 1
+    account_button_size: int = 32
+    account_button_radius: int = 16
+    account_avatar_size: int = 48
+    account_avatar_radius: int = 24
+    account_flyout_width: int = 320
+    account_flyout_padding: int = 16
 
 
 METRICS = Metrics()

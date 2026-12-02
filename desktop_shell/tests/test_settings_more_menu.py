@@ -10,8 +10,8 @@ import pytest
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QSettings, Qt
-from PySide6.QtGui import QKeyEvent, QKeySequence, QShortcut
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, QSettings, QSize, Qt
+from PySide6.QtGui import QCursor, QKeyEvent, QKeySequence, QShortcut
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QMenu, QPushButton
 
@@ -25,7 +25,7 @@ from app.settings.pages import SettingsPage
 from app.settings.privacy.privacy_page import PrivacyPage
 from app.settings.store import SettingsStore
 from app.shell.always_on_top import is_window_always_on_top
-from app.shell.more_menu import MoreMenu
+from app.shell.more_menu import MoreMenu, anchored_menu_position
 from app.testing.module import build_test_module
 from app.theme.qss import build_stylesheet
 from app.theme.tokens import DARK_TOKENS, METRICS
@@ -213,11 +213,149 @@ def test_more_click_opens_one_menu_with_pin_then_settings(window, qapp) -> None:
     _press_escape(menu)
 
 
+_MENU_SIZE = QSize(449, 84)
+_SCREEN = QRect(0, 0, 1920, 1080)
+
+
+def _fit_window(win, qapp) -> None:
+    """Keeps the window and its More button inside the offscreen screen."""
+    available = win.screen().availableGeometry()
+    win.resize(760, 500)
+    win.move(available.left() + 20, available.top() + 20)
+    qapp.processEvents()
+
+
+def _more_rect(win) -> QRect:
+    button = _more_button(win)
+    return QRect(button.mapToGlobal(QPoint(0, 0)), QSize(button.width(), button.height()))
+
+
+def _move_more_button_to(win, qapp, left: int, top: int) -> None:
+    offset = _more_button(win).mapToGlobal(QPoint(0, 0)) - win.pos()
+    win.move(QPoint(left, top) - offset)
+    qapp.processEvents()
+
+
+def _center_more_button(win, qapp) -> None:
+    """Places the More button mid-screen so a centred menu fits without clamping."""
+    available = win.screen().availableGeometry()
+    _move_more_button_to(win, qapp, available.left() + 300, available.top() + 40)
+
+
 def test_menu_is_anchored_below_more_button(window, qapp) -> None:
+    _fit_window(window, qapp)
     menu = _open_more(window, qapp)
-    button = _more_button(window)
-    assert menu.pos().y() == button.mapToGlobal(QPoint(0, button.height())).y()
+    button = _more_rect(window)
+    gap = menu.pos().y() - (button.bottom() + 1)
+    assert 2 <= gap <= 6
     _press_escape(menu)
+
+
+def _assert_centered_under(menu, button: QRect, tolerance: int = 2) -> None:
+    menu_center = menu.x() + menu.width() / 2
+    button_center = button.left() + button.width() / 2
+    assert abs(menu_center - button_center) <= tolerance
+
+
+def test_menu_is_centered_under_more_button(window, qapp) -> None:
+    _center_more_button(window, qapp)
+    menu = _open_more(window, qapp)
+    _assert_centered_under(menu, _more_rect(window))
+    _press_escape(menu)
+
+
+def test_menu_position_ignores_the_mouse_cursor(window, qapp, monkeypatch) -> None:
+    _center_more_button(window, qapp)
+    monkeypatch.setattr(QCursor, "pos", staticmethod(lambda *_args: QPoint(0, 0)))
+    menu = _open_more(window, qapp)
+    _assert_centered_under(menu, _more_rect(window))
+    _press_escape(menu)
+
+
+def test_menu_anchor_is_the_same_when_pinned(window, qapp) -> None:
+    window.toggle_always_on_top()
+    _center_more_button(window, qapp)
+    qapp.processEvents()
+    menu = _open_more(window, qapp)
+    button = _more_rect(window)
+    _assert_centered_under(menu, button)
+    assert 2 <= menu.y() - (button.bottom() + 1) <= 6
+    _press_escape(menu)
+    qapp.processEvents()
+    window.toggle_always_on_top()
+
+
+def test_menu_is_positioned_once_before_popup(window, qapp, monkeypatch) -> None:
+    _fit_window(window, qapp)
+    menu = window.title_bar.findChild(MoreMenu)
+    calls: list[tuple[str, object]] = []
+    real_popup = menu.popup
+    monkeypatch.setattr(menu, "popup", lambda pos, *a, **k: (calls.append(("popup", QPoint(pos))), real_popup(pos, *a, **k)))
+    monkeypatch.setattr(menu, "move", lambda *a, **k: calls.append(("move", a)))
+    _more_button(window).click()
+    qapp.processEvents()
+    assert [name for name, _ in calls] == ["popup"]
+    assert menu.pos() == calls[0][1]
+    _press_escape(menu)
+
+
+def test_menu_stays_on_screen_when_more_button_is_near_right_edge(window, qapp) -> None:
+    _fit_window(window, qapp)
+    available = window.screen().availableGeometry()
+    _move_more_button_to(window, qapp, available.right() - 40, available.top() + 40)
+    menu = _open_more(window, qapp)
+    assert menu.x() >= available.left()
+    assert menu.x() + menu.width() <= available.right() + 1
+    _press_escape(menu)
+
+
+def test_menu_stays_on_screen_when_more_button_is_near_left_edge(window, qapp) -> None:
+    _fit_window(window, qapp)
+    available = window.screen().availableGeometry()
+    _move_more_button_to(window, qapp, available.left() + 4, available.top() + 40)
+    menu = _open_more(window, qapp)
+    assert available.left() <= menu.x() <= available.left() + 4
+    _press_escape(menu)
+
+
+def test_menu_flips_above_more_button_when_there_is_no_room_below(window, qapp) -> None:
+    _fit_window(window, qapp)
+    available = window.screen().availableGeometry()
+    _move_more_button_to(window, qapp, available.left() + 300, available.bottom() - 60)
+    menu = _open_more(window, qapp)
+    button = _more_rect(window)
+    assert menu.y() + menu.height() <= button.top()
+    assert menu.y() >= available.top()
+    _assert_centered_under(menu, button)
+    _press_escape(menu)
+
+
+def test_anchored_position_centers_under_button_and_leaves_a_gap() -> None:
+    button = QRect(1500, 20, 32, 32)
+    pos = anchored_menu_position(button, _MENU_SIZE, _SCREEN, 4)
+    assert abs((pos.x() + _MENU_SIZE.width() / 2) - (button.left() + button.width() / 2)) <= 2
+    assert pos.y() == button.bottom() + 1 + 4
+
+
+def test_anchored_position_centers_menus_of_any_width() -> None:
+    button = QRect(1500, 20, 32, 32)
+    for width in (260, 300, 449):
+        pos = anchored_menu_position(button, QSize(width, 84), _SCREEN, 4)
+        assert abs((pos.x() + width / 2) - (button.left() + button.width() / 2)) <= 2
+
+
+def test_anchored_position_clamps_to_left_and_right_screen_edges() -> None:
+    left = anchored_menu_position(QRect(100, 20, 32, 32), _MENU_SIZE, _SCREEN, 4)
+    assert left.x() == 0
+    right = anchored_menu_position(QRect(1900, 20, 32, 32), _MENU_SIZE, _SCREEN, 4)
+    assert right.x() + 449 == _SCREEN.right() + 1
+
+
+def test_anchored_position_flips_above_when_there_is_no_room_below() -> None:
+    button = QRect(1500, 1000, 32, 32)
+    pos = anchored_menu_position(button, _MENU_SIZE, _SCREEN, 4)
+    assert pos.y() == 1000 - 4 - 84
+    assert pos.y() + 84 <= button.top()
 
 
 def test_repeated_more_clicks_never_duplicate_menus(window, qapp) -> None:
@@ -400,9 +538,19 @@ def test_pin_menu_item_is_compact_and_wide_enough(window, qapp) -> None:
     # Styles only this menu, so the app-wide stylesheet does not leak into other test modules.
     menu.setStyleSheet(build_stylesheet(DARK_TOKENS, METRICS))
     menu.ensurePolished()
+    menu.adjustSize()
     qapp.processEvents()
-    assert menu.minimumWidth() == 300
-    assert menu.width() >= 300
+    assert 260 <= menu.minimumWidth() <= 280
+    # Content wins over the compact target, so the width is never below the size hint or the minimum.
+    assert menu.width() >= menu.minimumWidth()
+    assert menu.width() >= menu.sizeHint().width()
+    fm = menu.fontMetrics()
+    for action in menu.actions():
+        if action.isSeparator():
+            continue
+        # Lower bound for label plus shortcut; icon and padding only add to it.
+        required = fm.horizontalAdvance(action.text()) + fm.horizontalAdvance(action.shortcut().toString())
+        assert menu.width() >= required, action.text()
     # Target row height is 36-40 px on Windows fonts (verified manually); here it checks that the 10 px vertical padding applies.
     for action in menu.actions():
         assert menu.actionGeometry(action).height() >= menu.fontMetrics().height() + 20, action.text()
@@ -596,8 +744,43 @@ def test_ctrl_shift_t_keeps_indicator_in_sync_both_ways(window, qapp) -> None:
 
 def test_indicator_tooltip_and_accessible_name(window) -> None:
     indicator = _pin_indicator(window)
-    assert indicator.toolTip() == "Pinned on top \u2014 click to unpin"
+    assert indicator.toolTip() == "Unpin window (Ctrl+Shift+T)"
     assert indicator.accessibleName() == "Unpin window"
+
+
+def test_more_and_pin_buttons_share_the_title_action_size(window) -> None:
+    more = _more_button(window)
+    indicator = _pin_indicator(window)
+    assert more.size() == indicator.size()
+    assert more.width() == METRICS.title_action_size
+    assert 30 <= more.width() <= 32
+
+
+def test_pin_item_shows_pin_icon_and_refreshes_it_when_checked(window, qapp) -> None:
+    pin = window.title_bar.pin_action()
+    assert not pin.icon().isNull()
+    unpinned_key = pin.icon().cacheKey()
+    pin.trigger()
+    qapp.processEvents()
+    assert pin.icon().cacheKey() != unpinned_key
+    assert not pin.icon().isNull()
+
+
+def test_pin_toggle_does_not_change_window_flags_or_hide_the_window(window, qapp, monkeypatch) -> None:
+    qapp.processEvents()
+    flags_before = window.windowFlags()
+    hide_calls: list[str] = []
+    monkeypatch.setattr(window, "hide", lambda: hide_calls.append("hide"))
+    monkeypatch.setattr(window, "setWindowFlags", lambda *_a, **_k: pytest.fail("setWindowFlags must not run for the pin"))
+
+    window.toggle_always_on_top()
+    qapp.processEvents()
+    window.toggle_always_on_top()
+    qapp.processEvents()
+
+    assert hide_calls == []
+    assert window.isVisible()
+    assert window.windowFlags() == flags_before
 
 
 def test_indicator_sits_before_more_button_with_matching_size(window, qapp) -> None:
@@ -642,7 +825,7 @@ def test_more_button_still_opens_menu_while_pinned(window, qapp) -> None:
     actions = [a for a in menu.actions() if not a.isSeparator()]
     assert [a.text() for a in actions] == ["Pin window on top", "Settings"]
     assert actions[0].isChecked() is True
-    assert menu.minimumWidth() == 300
+    assert 260 <= menu.minimumWidth() <= 280
     _press_escape(menu)
 
 

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QAction, QMouseEvent
+from PySide6.QtGui import QAction, QImage, QMouseEvent
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QWidget
 
-from app.shell.more_menu import MoreMenu
+from app.identity.view_model import AccountView
+from app.shell.account_widgets import AccountButton, AccountFlyout
+from app.shell.more_menu import PIN_SHORTCUT, MoreMenu
 from app.shell.search_box import SearchBox
 from app.shell.widgets import IconButton, set_flag
 from app.theme.tokens import METRICS
@@ -23,6 +25,7 @@ class TitleBar(QFrame):
     searchChanged = Signal(str)
     searchSubmitted = Signal(str)
     unpinRequested = Signal()
+    viewAccountRequested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -54,20 +57,29 @@ class TitleBar(QFrame):
 
         self._more = IconButton("more", "More options", METRICS.history_icon_size, self)
         self._more.setObjectName("moreButton")
-        self._more.setFixedSize(METRICS.history_button_size, METRICS.history_button_size)
+        self._more.setFixedSize(METRICS.title_action_size, METRICS.title_action_size)
         self._more.clicked.connect(self._open_more_menu)
         self._more_menu = MoreMenu(self)
         self._more_menu.settingsRequested.connect(self.settingsRequested)
 
-        # Shown only while always-on-top is on; hidden widgets take no layout space.
+        # Shown only while always-on-top is on. Hidden with setVisible, never recreated.
         self._pin_button = IconButton("pin", "Unpin window", METRICS.history_icon_size, self)
         self._pin_button.setObjectName("pinButton")
-        self._pin_button.setFixedSize(METRICS.history_button_size, METRICS.history_button_size)
-        self._pin_button.setToolTip("Pinned on top — click to unpin")
+        self._pin_button.setFixedSize(METRICS.title_action_size, METRICS.title_action_size)
+        # set_label also sets the tooltip, so the shortcut hint is applied afterwards.
+        self._pin_button.setToolTip(f"Unpin window ({PIN_SHORTCUT})")
         self._pin_button.clicked.connect(self.unpinRequested)
         self._pin_button.setVisible(False)
         layout.addWidget(self._pin_button)
         layout.addWidget(self._more)
+
+        # Account sits after More and before the window controls, so More's position does not change.
+        self._account = AccountButton(self)
+        self._account.clicked.connect(self._toggle_account_flyout)
+        self._account_flyout = AccountFlyout(self)
+        self._account_flyout.viewAccountRequested.connect(self.viewAccountRequested)
+        self._account_flyout.closed.connect(self._on_account_closed)
+        layout.addWidget(self._account)
 
         self._maximize = self._window_button("maximize", "Maximize", self.maximizeRequested, "windowControl")
         layout.addWidget(self._window_button("minimize", "Minimize", self.minimizeRequested, "windowControl"))
@@ -98,8 +110,31 @@ class TitleBar(QFrame):
         self._toggle.set_label("Hide navigation" if expanded else "Show navigation")
         set_flag(self._toggle, "active", not expanded)
 
+    def set_account_view(self, view: AccountView) -> None:
+        """View-only update from the account controller; the title bar keeps no identity state."""
+        self._account_flyout.set_view(view)
+
+    def set_account_avatar(self, image: QImage | None) -> None:
+        self._account.set_avatar(image)
+        self._account_flyout.set_avatar(image)
+
+    def account_flyout_visible(self) -> bool:
+        return self._account_flyout.isVisible()
+
     def _open_more_menu(self) -> None:
+        self._account_flyout.close()
         self._more_menu.open_below(self._more)
+
+    def _toggle_account_flyout(self) -> None:
+        if self._account_flyout.isVisible():
+            self._account_flyout.close()
+            return
+        self._more_menu.hide()
+        self._account.set_open(True)
+        self._account_flyout.show_attached(self, self.window())
+
+    def _on_account_closed(self) -> None:
+        self._account.set_open(False)
 
     def _history_button(self, icon: str, label: str, signal: Signal) -> IconButton:
         button = IconButton(icon, label, METRICS.history_icon_size, self)

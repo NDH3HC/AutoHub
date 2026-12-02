@@ -7,7 +7,7 @@ from collections.abc import Callable
 from typing import Any
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 
 GRID_SIZE = 24.0
 Shape = tuple[Any, ...]
@@ -81,6 +81,15 @@ SHAPES: dict[str, tuple[Shape, ...]] = {
     "chart": (("line", (6, 18), (6, 12)), ("line", (12, 18), (12, 6)), ("line", (18, 18), (18, 10))),
     "info": (("circle", 12, 12, 9), ("line", (12, 11), (12, 17)), ("circle", 12, 7.5, 0.6)),
     "fallback": (("rect", 4, 4, 16, 16),),
+    "account": (
+        ("circle", 12, 8, 4),
+        ("poly", ((5, 20), (5, 17), (8, 13.5), (16, 13.5), (19, 17), (19, 20))),
+    ),
+    "external": (
+        ("poly", ((14, 4), (20, 4), (20, 10))),
+        ("line", (20, 4), (11, 13)),
+        ("poly", ((17, 14), (17, 20), (4, 20), (4, 7), (10, 7))),
+    ),
 }
 
 
@@ -102,6 +111,16 @@ def draw_icon(painter: QPainter, rect: QRectF, name: str, color: QColor) -> None
     for shape in SHAPES.get(name, SHAPES["fallback"]):
         _draw_shape(painter, shape, at, scale)
     painter.restore()
+
+
+def themed_icon(name: str, color: QColor, size: int = 16) -> QIcon:
+    """Renders a named line icon into a QIcon for menus and buttons that take a QIcon."""
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    draw_icon(painter, QRectF(0, 0, size, size), name, color)
+    painter.end()
+    return QIcon(pixmap)
 
 
 def _draw_shape(

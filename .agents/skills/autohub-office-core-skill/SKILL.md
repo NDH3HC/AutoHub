@@ -65,8 +65,10 @@ UI thread (queued signals)
   Return typed models. Never pass a `QWidget`, or a live document, into an operation.
 - **COM.** `requires_com=True` wraps the operation in `com_initialized()`, which calls `CoInitialize` on the worker and
   always `CoUninitialize` in `finally`. Never create a COM object on the UI thread and reuse it in a worker. Create and
-  release COM objects inside the same job. The shared readers currently use openpyxl, python-pptx, and ZIP, so no
-  module sets `requires_com` yet.
+  release COM objects inside the same job. The shared readers currently use openpyxl, python-pptx, and ZIP. The
+  account lookup in `app/identity/account_controller.py` is the only current `requires_com=True` consumer: it reads
+  ADSI (`ADSystemInfo`, `LDAP://` `GetObject`) inside the job, and its UI-thread QTimer invalidates the job when the
+  bound expires.
 - **Progress.** Show an indeterminate bar (range 0, 0). Do not invent percentages. Stage text is re-emitted only when it
   changes, so repeated `ctx.stage` calls do not flood the event queue.
 - **Cancellation limits.** Cancel works only at checkpoints between stages or rows. A blocking library call cannot be
@@ -148,6 +150,7 @@ Save sequence used by the MasterSheet save service (`save_service.py`):
 | `app/core/hw_info/excel_reader.py` | `is_encrypted`, `decrypt_with_candidates` |
 | `app/core/system_matrix/reader.py` | `is_encrypted`, `decrypt_with_candidates` |
 | `app/core/mastersheet/save_service.py` | `write_lock`, `create_backup`, `validate_destination`, `temp_path_for`, `replace_atomically`, `remove_quietly`; maps `OfficeFileLocked` to `FILE_LOCKED` and `OfficeSaveError` to `SAVE_FAILED` |
+| `app/identity/account_controller.py` | `OfficeJobRunner(requires_com=True)` for the one-per-session ADSI lookup and photo read; the identity service maps failures to `IdentityLookupError` and never raises into the UI. It is not an Office file consumer. |
 
 Each consumer has its own `except` clauses. The mapping is not identical across consumers, so read the local
 `except` block before assuming a message. For example, Excel maps `OfficeFileUnreadable` to

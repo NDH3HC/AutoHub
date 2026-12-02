@@ -32,6 +32,11 @@ Excel or business data. It only hosts modules, each of which supplies pages.
 | Back/forward history | `desktop_shell/app/navigation_history.py` |
 | Title bar (history, centered search, More (...) button, window buttons) | `desktop_shell/app/shell/title_bar.py` |
 | More (...) menu with the Settings entry | `desktop_shell/app/shell/more_menu.py` |
+| Account button and account flyout (avatar, identity rows, View account) | `desktop_shell/app/shell/account_widgets.py` |
+| Account lookup controller (session-scoped, non-blocking) | `desktop_shell/app/identity/account_controller.py` |
+| Identity service, resolver, models, view model | `desktop_shell/app/identity/{service,resolver,models,view_model}.py` |
+| Windows account names and read-only ADSI reader | `desktop_shell/app/identity/{windows_account,directory}.py` |
+| Allowlisted Windows Settings URIs | `desktop_shell/app/core/trusted_uri.py` |
 | Module switcher (icons, labels, Ctrl+1..9 hints) | `desktop_shell/app/shell/app_bar.py` |
 | Secondary navigation list | `desktop_shell/app/shell/navigation_panel.py` |
 | Page host and search forwarding | `desktop_shell/app/shell/content_area.py` |
@@ -80,11 +85,13 @@ from the AppBar, not removed from the registry. Two entry points share one route
 
 ```text
 TitleBar: [pinButton] [moreButton] [other controls]
-├─ pinButton (pin glyph, hidden unless always-on-top is on; tooltip "Pinned on top — click to unpin",
-│  accessible name "Unpin window") → emits unpinRequested → MainWindow.set_always_on_top(False)
-└─ moreButton ("More options", ellipsis icon)
-   └─ MoreMenu (one QMenu instance, opened with popup() below the button, min width 300 px)
-      ├─ Pin window on top (checkable, Ctrl+Shift+T, no icon)
+├─ pinButton (pin glyph in accent colour, 32 px, hidden unless always-on-top is on; tooltip
+│  "Unpin window (Ctrl+Shift+T)", accessible name "Unpin window") → emits unpinRequested → MainWindow.set_always_on_top(False)
+└─ moreButton ("More options", ellipsis icon, 32 px)
+   └─ MoreMenu (one QMenu instance, target width 270 px or the content size hint if wider; `open_below()` computes the final position with
+      `anchored_menu_position()` before one `popup()`: centre aligned under the button, 4 px gap below,
+      clamped to the button's screen `availableGeometry()`, flipped above when there is no room below)
+      ├─ Pin window on top (checkable, Ctrl+Shift+T, pin icon that turns accent while pinned)
       │  └─ MainWindow.toggle_always_on_top()
       └─ Settings action (gear icon, Ctrl+,)
          └─ MainWindow.open_settings()
@@ -132,6 +139,35 @@ TitleBar: [pinButton] [moreButton] [other controls]
 - While Settings is shown, no AppBar button is selected. `AppBar.select_module` clears the selection for
   keys that are not in the bar.
 
+## Account button and flyout
+
+The title bar has a circular account button between More (...) and the window buttons. It is
+`AccountButton` (objectName `accountButton`, 32 px, tooltip "Account", accessible name "Open account
+information", pointing-hand cursor, StrongFocus). It toggles `AccountFlyout`, a `Qt.Popup` (width 320 px, 16 px
+padding) that shows the avatar, organization, display name, email, DOMAIN\username, and a "View account" link.
+
+- The flyout is attached with `AccountFlyout.show_attached(title_bar, window)`, which computes the position
+  with `flyout_position()` before `show()`. X is the MainWindow right edge (`window.geometry().right() + 1 - width`),
+  so the flyout's right border overlays the window's 1 px border. Y is the title bar's global bottom minus
+  `window_border_width`, so the flyout's top border overlays the title bar's bottom line (no gap). Both axes clamp
+  to `screen().availableGeometry()`. The position does not depend on the Account button, `QCursor`, or Pin state.
+  Rows with no value are hidden. The account row is hidden when it repeats the email. Single-line values elide to
+  the flyout width with the full value in the tooltip.
+- The account button and More are mutually exclusive: opening one closes the other. Escape and outside click
+  dismiss the flyout. `hideEvent` emits `closed`, which clears the button's open state.
+- "View account" closes the flyout and calls `open_trusted_uri(ACCOUNT_INFO_URI)`, which opens only
+  `ms-settings:yourinfo`. Any other URI is refused and logged as `shell.uri_refused`.
+- Identity is read-only and comes from `WindowsCurrentUserIdentityService`, injected through
+  `MainWindow(identity_source=...)`. `main.py` passes the real service. Tests pass a fake, so they never touch AD.
+- `AccountController` shows the local Windows account at once, with no directory call. On the first `showEvent`
+  it starts one background lookup through `OfficeJobRunner(requires_com=True)`. The result is cached for the
+  session. The lookup has a 15 s bound and the photo has 10 s. A timeout invalidates the job and applies the
+  local fallback with a notice. A late result is dropped. A photo is requested only when a distinguished name exists.
+- Privacy: no groups, manager, phone, token, or password are read. Identity dataclasses have a redacted `repr`.
+  Logs carry only event names and warning codes (logger `autohub.identity`). Nothing is written to QSettings,
+  and no photo is saved to disk.
+- The account button is never a substitute for sign-out or switch-account. Those are out of scope.
+
 ## Keep-running, tray, and exit
 
 When General > `On close, keep the application running` is ON, `MainWindow.closeEvent` owns the close policy:
@@ -174,6 +210,12 @@ closeEvent(event)
   automate them.
 - The tray is not reliably available offscreen. `test_main_window_keep_running.py` forces `TrayController.is_available`
   on or off. Real tray visibility, balloon tips, and sign-in behavior are manual Windows checks.
+- Account flyout outside-click dismissal and focus return after Escape are manual Windows checks. The offscreen tests
+  do not simulate popup grabs.
+- ADSI calls have no per-call timeout. The controller bounds the lookup, so a stalled directory leaves the local view in place.
+- Long single-line values in the flyout are elided (ElideRight) with the full value in the tooltip. The notice still wraps. Profile photo comes only from `thumbnailPhoto`.
+- Avatar colors are re-rendered only when the flyout is shown, so a theme change applies on next open.
+- `desktop_shell/app/shell/more_menu.py` keeps a private `_themed_icon` that duplicates `theme.icons.themed_icon`. It is left in place on purpose.
 - `ContentOpenMode.NEW_WINDOW` is stored and reported, but no content flow routes to a separate window yet.
   Do not claim new-window support until a flow calls `ContentOpenPolicy.resolve(supports_new_window=True)` and
   has its own tests.
@@ -205,6 +247,10 @@ closeEvent(event)
 - `main.py` registers demo modules first, then Test, then Settings. Keep that order.
 - `test_main_window_keep_running.py` covers close policy, restore, explicit exit, the single tray icon,
   repeated cycles, page identity, and Pin synchronization.
+- Account tests: `test_identity_resolver.py`, `test_identity_service.py`, `test_identity_directory.py` (ADSI with a
+  monkeypatched `_win32_client`), `test_account_controller.py` (fake source, bounded waits), `test_trusted_uri.py`,
+  and `test_account_ui.py` (button, flyout rows, Escape, window-edge flyout geometry, title bar order, one lookup on show).
+  None of them use real AD.
 - Outside-click and More-toggle dismissal are not automated. Check them manually on Windows (see the playbook).
 
 ## Reference

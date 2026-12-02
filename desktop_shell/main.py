@@ -10,6 +10,8 @@ from PySide6.QtWidgets import QApplication
 from app.core.autostart import AutoStartService
 from app.core.content_open import ContentOpenPolicy
 from app.core.resources import resource_path, set_windows_app_user_model_id
+from app.identity.directory import AdsiDirectoryReader
+from app.identity.service import WindowsCurrentUserIdentityService
 from app.main_window import MainWindow
 from app.modules.demo_modules import create_demo_modules
 from app.modules.registry import ModuleRegistry
@@ -75,6 +77,7 @@ def main() -> int:
         tray_icon=app_icon,
         on_hidden_to_tray=on_hidden_to_tray,
         content_open_policy=ContentOpenPolicy(lambda: store.content_open_mode),
+        identity_source=WindowsCurrentUserIdentityService(AdsiDirectoryReader()),
     )
     window.set_show_app_names(store.show_app_names)
     window.set_auto_collapse_app_bar(store.auto_collapse_app_bar)

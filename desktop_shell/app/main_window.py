@@ -5,10 +5,25 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from PySide6.QtCore import QEvent, QRectF, Qt, Signal
-from PySide6.QtGui import QCloseEvent, QColor, QIcon, QPainter, QPainterPath, QPaintEvent, QPen, QRegion, QResizeEvent
+from PySide6.QtGui import (
+    QCloseEvent,
+    QColor,
+    QIcon,
+    QImage,
+    QPainter,
+    QPainterPath,
+    QPaintEvent,
+    QPen,
+    QRegion,
+    QResizeEvent,
+    QShowEvent,
+)
 from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QMainWindow, QVBoxLayout, QWidget
 
 from app.core.content_open import ContentOpenPolicy
+from app.core.trusted_uri import ACCOUNT_INFO_URI, open_trusted_uri
+from app.identity.account_controller import AccountController
+from app.identity.service import CurrentUserIdentitySource
 from app.jobs.office_job import shutdown_office_jobs
 from app.models import ModuleDefinition
 from app.modules.registry import ModuleRegistry
@@ -100,6 +115,7 @@ class MainWindow(QMainWindow):
         tray_icon: QIcon | None = None,
         on_hidden_to_tray: Callable[[], None] | None = None,
         content_open_policy: ContentOpenPolicy | None = None,
+        identity_source: CurrentUserIdentitySource | None = None,
     ) -> None:
         super().__init__(parent)
         if not len(registry):
@@ -123,6 +139,12 @@ class MainWindow(QMainWindow):
         self.resize(METRICS.window_width, METRICS.window_height)
         self._build_ui()
         self._connect_signals()
+        # Without an identity source the account card shows a generic fallback and never reads the directory.
+        self._account = AccountController(identity_source, self)
+        self._account.viewChanged.connect(self.title_bar.set_account_view)
+        self._account.avatarChanged.connect(self._on_account_avatar)
+        self.title_bar.set_account_view(self._account.view)
+        self.title_bar.viewAccountRequested.connect(self._open_account_settings)
         for module in registry.all():
             if module.show_in_app_bar:
                 self.app_bar.add_module(module)
@@ -290,6 +312,18 @@ class MainWindow(QMainWindow):
         if hasattr(self, "_border_overlay"):
             self._border_overlay.setGeometry(self.rect())
             self._border_overlay.raise_()
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        # Starts the one account lookup for this session. Later shows do nothing.
+        self._account.start()
+
+    def _on_account_avatar(self, image: object) -> None:
+        if isinstance(image, QImage):
+            self.title_bar.set_account_avatar(image)
+
+    def _open_account_settings(self) -> None:
+        open_trusted_uri(ACCOUNT_INFO_URI)
 
     def _build_ui(self) -> None:
         self._root = RoundedRootFrame(self)
