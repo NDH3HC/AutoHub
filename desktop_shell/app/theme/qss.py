@@ -61,6 +61,7 @@ QFrame#navigationCollapsedRail:hover { background: $hover_bg; }
 QLabel#navigationRailTooltip { background: $card_bg; color: $text_primary; border: 1px solid $border_strong; border-radius: ${control_radius}px; padding: 4px 8px; }
 QLabel#navTitle { color: $text_primary; font-size: 20px; font-weight: 600; }
 QLabel#navSection { color: $text_muted; font-size: ${font_size_caption}px; font-weight: 600; }
+QLabel#navGroupLabel { color: $text_muted; font-size: ${font_size_caption}px; font-weight: 600; padding: 10px 10px 2px 10px; }
 QPushButton#navigationItem { background: transparent; border: none; border-radius: ${control_radius}px; qproperty-iconColor: $icon; qproperty-textColor: $text_secondary; }
 QPushButton#navigationItem:hover { background: $hover_bg; qproperty-textColor: $text_primary; }
 QPushButton#navigationItem[selected="true"] { background: $selected_bg; qproperty-iconColor: $text_primary; qproperty-textColor: $text_primary; }

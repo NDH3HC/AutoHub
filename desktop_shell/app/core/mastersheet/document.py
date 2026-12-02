@@ -6,6 +6,7 @@ save always writes the cell the user edited. Every edit is validated here, not i
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -13,8 +14,10 @@ from typing import Any
 from app.core.mastersheet.detection import business_key
 from app.core.mastersheet.models import (
     MasterSheetCell,
+    MasterSheetColumn,
     MasterSheetModel,
     MasterSheetRecordGroup,
+    MasterSheetRow,
     RowType,
     ValueType,
     column_letter,
@@ -59,6 +62,7 @@ class CellState:
     dirty: bool = False
     invalid: bool = False
     error: str = ""
+    display: str = ""
 
 
 @dataclass(slots=True)
@@ -70,6 +74,11 @@ class MasterSheetDocument:
     snapshot: WorkbookSnapshot
     cells: dict[CellAddress, CellState] = field(default_factory=dict)
     warnings: tuple[str, ...] = ()
+    _dirty: set[CellAddress] = field(default_factory=set, repr=False)
+    _invalid: set[CellAddress] = field(default_factory=set, repr=False)
+    _rows: dict[int, MasterSheetRow] | None = field(default=None, repr=False)
+    _cells: dict[CellAddress, MasterSheetCell] | None = field(default=None, repr=False)
+    _columns: dict[str, MasterSheetColumn] | None = field(default=None, repr=False)
 
     @classmethod
     def from_snapshot(cls, snapshot: WorkbookSnapshot) -> MasterSheetDocument:
@@ -84,11 +93,24 @@ class MasterSheetDocument:
 
     @property
     def dirty_cells(self) -> tuple[CellState, ...]:
-        return tuple(state for state in self.cells.values() if state.dirty)
+        """Dirty states in O(dirty) time, read from the dirty-address index."""
+        return tuple(self.cells[address] for address in self._dirty)
+
+    @property
+    def dirty_count(self) -> int:
+        return len(self._dirty)
+
+    @property
+    def has_invalid(self) -> bool:
+        return bool(self._invalid)
+
+    @property
+    def dirty_addresses(self) -> frozenset[CellAddress]:
+        return frozenset(self._dirty)
 
     @property
     def is_dirty(self) -> bool:
-        return any(state.dirty for state in self.cells.values())
+        return bool(self._dirty)
 
     @property
     def record_groups(self) -> tuple[MasterSheetRecordGroup, ...]:
@@ -116,6 +138,7 @@ class MasterSheetDocument:
         if not normalized.ok:
             state.invalid = True
             state.error = normalized.reason
+            self._invalid.add(state.address)
             return EditResult(
                 ok=False,
                 coordinate=coordinate,
@@ -126,8 +149,10 @@ class MasterSheetDocument:
 
         state.invalid = False
         state.error = ""
+        self._invalid.discard(state.address)
         state.current_value = normalized.value
         state.dirty = not values_equal(state.original_value, normalized.value)
+        self._track(state)
         return EditResult(ok=True, coordinate=coordinate, attempted=value, changed=state.dirty)
 
     def revert(self, row: int, column: int) -> EditResult:
@@ -140,38 +165,58 @@ class MasterSheetDocument:
         state.dirty = False
         state.invalid = False
         state.error = ""
+        self._invalid.discard(state.address)
+        self._track(state)
         return EditResult(ok=True, coordinate=state.coordinate, changed=False)
 
-    def mark_saved(self, snapshot: WorkbookSnapshot) -> None:
-        """Adopt a re-read snapshot of the file just written: its typed values become the new originals.
+    def mark_saved(
+        self,
+        snapshot: WorkbookSnapshot,
+        saved_values: Mapping[CellAddress, Any],
+    ) -> None:
+        """Adopt the verified values of the saved cells. Cost is O(saved), not O(workbook).
 
-        Call only after the written file has been verified. The cell layout must match the open document.
+        `saved_values` maps each saved address to its re-read (raw value, display text), built by the worker.
         """
-        fresh_editable = {
-            (cell.row, cell.column)
-            for row in snapshot.model.rows
-            for cell in row.cells
-            if cell.editable
-        }
-        if fresh_editable != set(self.cells):
-            raise ValueError("The saved file's editable layout does not match the open document.")
-        for row in snapshot.model.rows:
-            for cell in row.cells:
-                state = self.cells.get((cell.row, cell.column))
-                if state is None:
-                    continue
-                state.original_value = cell.raw_value
-                state.current_value = cell.raw_value
-                state.dirty = False
-                state.invalid = False
-                state.error = ""
+        for address, (raw, display) in saved_values.items():
+            state = self.cells.get(address)
+            if state is None:
+                continue
+            state.original_value = raw
+            state.current_value = raw
+            state.display = display
+            state.dirty = False
+            state.invalid = False
+            state.error = ""
+            self._dirty.discard(address)
+            self._invalid.discard(address)
         self.model = snapshot.model
         self.snapshot = snapshot
         self.source_path = snapshot.path
+        self._rows = self._cells = self._columns = None
+
+    def _track(self, state: CellState) -> None:
+        if state.dirty:
+            self._dirty.add(state.address)
+        else:
+            self._dirty.discard(state.address)
+
+    def row(self, row_number: int) -> MasterSheetRow | None:
+        self._lookup_indexes()
+        return self._rows.get(row_number)
+
+    def _lookup_indexes(self) -> None:
+        """Build the row, cell and column lookups once per document. Read-only after that."""
+        if self._rows is not None:
+            return
+        self._rows = {row.row_number: row for row in self.model.rows}
+        self._cells = {(row.row_number, cell.column): cell for row in self.model.rows for cell in row.cells}
+        self._columns = {column.key: column for column in self.model.columns}
 
     def _rejection(self, row: int, column: int) -> tuple[str, str] | None:
         """The first rule that forbids editing this address, or None when the cell is editable."""
-        model_row = next((r for r in self.model.rows if r.row_number == row), None)
+        self._lookup_indexes()
+        model_row = self._rows.get(row)
         if model_row is None:
             return ERR_NOT_FOUND, "This cell is not part of the MasterSheet table."
         if model_row.row_type in (RowType.HEADER, RowType.EMPTY):
@@ -180,7 +225,7 @@ class MasterSheetDocument:
             return ERR_ROW_NOT_EDITABLE, "Template and example rows are read-only."
         if model_row.row_type in (RowType.IMPLEMENTATION, RowType.COMPARISON, RowType.UNKNOWN):
             return ERR_ROW_NOT_EDITABLE, "Only request (REQ) rows can be edited."
-        cell = next((c for c in model_row.cells if c.column == column), None)
+        cell = self._cells.get((row, column))
         if cell is None:
             return ERR_NOT_FOUND, "This cell is not part of the MasterSheet table."
         # Cell-specific reasons come first, so a formula or link is reported as such, not as a column rule.
@@ -190,7 +235,7 @@ class MasterSheetDocument:
             return ERR_HYPERLINK, "Hyperlink cells are read-only."
         if cell.is_merged_continuation:
             return ERR_CONTINUATION, f"This cell is part of a merged range; edit {cell.merged_origin_coordinate} instead."
-        column_meta = self.model.column(cell.column_key)
+        column_meta = self._columns.get(cell.column_key)
         if column_meta is None or not column_meta.is_known or business_key(column_meta) is None:
             return ERR_GENERIC_COLUMN, "Unknown columns are read-only in this version."
         if not cell.editable:
@@ -207,6 +252,7 @@ def _state_for(cell: MasterSheetCell) -> CellState:
         value_type=cell.value_type,
         original_value=original,
         current_value=original,
+        display=cell.display_value,
     )
 
 

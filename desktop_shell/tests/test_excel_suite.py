@@ -156,6 +156,29 @@ def test_unknown_test_id_is_rejected(make_workbook) -> None:
         _run(ExcelHandlerTestSuite(), make_workbook(), ("does_not_exist",))
 
 
+def test_worksheet_names_are_reported_once_in_workbook_order(make_workbook) -> None:
+    import openpyxl
+
+    path = make_workbook("sheets.xlsx")
+    workbook = openpyxl.Workbook()
+    workbook.remove(workbook.active)
+    for name in ("REQ", "CAL", "Summary"):
+        workbook.create_sheet(name)["A1"] = name
+    workbook.save(path)
+    seen: list[tuple[str, ...]] = []
+    summary = ExcelHandlerTestSuite().run(
+        path,
+        ("list_sheets", "read_range"),
+        ExcelTestParams(engine="openpyxl"),
+        progress=lambda _info: None,
+        is_cancelled=lambda: False,
+        on_worksheets=lambda names: seen.append(tuple(names)),
+    )
+    assert seen == [("REQ", "CAL", "Summary")]
+    assert summary.worksheet_names == ("REQ", "CAL", "Summary")
+    assert _by_id(summary)["read_range"].status is ExcelTestStatus.PASSED
+
+
 def test_failure_messages_do_not_contain_raw_exception_repr(make_workbook, monkeypatch) -> None:
     path = make_workbook()
 

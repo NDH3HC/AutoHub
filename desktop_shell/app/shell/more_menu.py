@@ -34,11 +34,13 @@ class MoreMenu(QMenu):
         super().__init__(parent)
         self.setObjectName("moreMenu")
         self.setMinimumWidth(_MENU_MIN_WIDTH)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
         # An outside press only closes the menu; the anchor button does not receive that click.
         self.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay, True)
         self._pin = QAction("Pin window on top", self)
         self._pin.setCheckable(True)
         self._pin.setShortcut(QKeySequence(PIN_SHORTCUT))
+        self._pin.triggered.connect(self._on_pin)
         self.addAction(self._pin)
         self._settings = QAction("Settings", self)
         self._settings.setShortcut(QKeySequence(SETTINGS_SHORTCUT))
@@ -64,6 +66,9 @@ class MoreMenu(QMenu):
 
     def _refresh_icons(self) -> None:
         self._settings.setIcon(_themed_icon("settings"))
+
+    def _on_pin(self, _checked: bool = False) -> None:
+        self.hide()
 
     def _on_settings(self, _checked: bool = False) -> None:
         self.hide()

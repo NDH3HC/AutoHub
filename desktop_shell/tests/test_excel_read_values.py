@@ -14,7 +14,6 @@ from PySide6.QtCore import QCoreApplication
 from PySide6.QtWidgets import QApplication
 
 from app.core.excel import com_engine
-from app.testing import excel_pages
 from app.testing.excel_models import ExcelTestParams, ExcelTestStatus
 from app.testing.excel_suite import ExcelHandlerTestSuite, _display_value
 
@@ -105,50 +104,6 @@ def test_display_value_is_plain_and_never_an_object() -> None:
     assert _display_value(True) is True
     assert _display_value(datetime.date(2026, 11, 11)) == "2026-11-11"
     assert "object at" not in str(_display_value(object()))
-
-
-def test_results_shows_value_line_for_single_cell(qapp, value_book) -> None:
-    result = _read(value_book, "WorkFlow_Detail", "A1")
-    lines = excel_pages._details_lines_for(result, "values.xlsx")
-    assert "Value: WorkFlow Information" in lines
-    assert not any("[[" in line for line in lines)
-
-
-def test_results_shows_bounded_values_block_for_range(qapp, value_book) -> None:
-    result = _read(value_book, "REQ", "A1:C3")
-    lines = excel_pages._details_lines_for(result, "values.xlsx")
-    assert "Values:" in lines
-    assert "A1: DST No." in lines
-    assert "C2: True" in lines
-    assert not any(line.startswith("Value:") for line in lines)
-
-
-def test_empty_cell_renders_as_empty_marker() -> None:
-    assert excel_pages._format_value(None) == "<empty>"
-    assert excel_pages._format_value("") == "<empty>"
-
-
-def test_combo_is_enabled_after_sheets_load_and_disabled_only_while_running(qapp, value_book) -> None:
-    page = excel_pages.SuitesPage(excel_pages.ExcelSession())
-    page._source = value_book
-    page._populate_worksheets(value_book, ("REQ", "WorkFlow_Detail"))
-    page._refresh()
-    assert page._worksheet.isEnabled()
-    assert [page._worksheet.itemText(i) for i in range(page._worksheet.count())] == [
-        "(first sheet)",
-        "REQ",
-        "WorkFlow_Detail",
-    ]
-
-
-def test_combo_stays_enabled_after_a_failed_sheet_read(qapp, value_book) -> None:
-    page = excel_pages.SuitesPage(excel_pages.ExcelSession())
-    page._source = value_book
-    page._sheet_job = object()
-    page._on_sheets_done(value_book, ())
-    assert page._sheet_job is None
-    assert page._worksheet.isEnabled()
-    assert page._worksheet.count() == 1
 
 
 @pytest.fixture

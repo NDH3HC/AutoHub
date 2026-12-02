@@ -21,6 +21,17 @@ from tests.mastersheet_isolation import (  # noqa: E402,F401 - autouse guard and
 )
 
 
+@pytest.fixture(autouse=True)
+def fake_native_zorder(monkeypatch):
+    """Swaps the Win32 Z-order backend for an in-memory fake so no test moves real windows."""
+    from app.shell import always_on_top
+    from tests.always_on_top_fakes import FakeNativeZOrder
+
+    fake = FakeNativeZOrder()
+    monkeypatch.setattr(always_on_top, "native_zorder", fake)
+    return fake
+
+
 @pytest.fixture
 def make_workbook(tmp_path: Path):
     """Build a workbook with a REQ sheet, merged cells, and a formula, and return its path."""

@@ -87,9 +87,7 @@ class MasterSheetViewModel:
 
     @property
     def has_invalid(self) -> bool:
-        if self._session is None:
-            return False
-        return any(state.invalid for state in self._session.document.cells.values())
+        return self._session is not None and self._session.document.has_invalid
 
     def attach(self, session: S.MasterSheetSession | None) -> None:
         self._session = session
@@ -98,7 +96,19 @@ class MasterSheetViewModel:
 
     @property
     def record_count(self) -> int:
-        return len(self.rows())
+        if self._session is None:
+            return 0
+        return sum(1 for row in self._session.document.model.rows if row.row_type not in EXCLUDED_ROW_TYPES)
+
+    def cell_view(self, address: tuple[int, int]) -> CellView | None:
+        """View of one editable cell, built without rendering the rest of the grid."""
+        if self._session is None:
+            return None
+        state = self._session.document.state(address[0], address[1])
+        if state is None:
+            return None
+        text = _text(state.current_value) if state.dirty or state.invalid else state.display
+        return CellView(address[0], address[1], text, True, state.dirty, state.invalid, state.error)
 
     def _editor_columns(self) -> tuple[MasterSheetColumn, ...]:
         return tuple(column for column in self._session.document.model.columns if is_editor_column(column))
@@ -144,6 +154,22 @@ class MasterSheetViewModel:
                     )
             views.append(RowView(row.row_number, row.row_type.value, tuple(cells)))
         return tuple(views)
+
+    def row_matches(self, row_number: int, query: str) -> bool:
+        """Whether one row's displayed text contains the query. Same rule as `matching_rows`, one row only."""
+        needle = query.strip().casefold()
+        if not needle or self._session is None:
+            return True
+        document = self._session.document
+        model_row = document.row(row_number)
+        if model_row is None:
+            return False
+        for cell in model_row.cells:
+            state = document.state(row_number, cell.column)
+            text = _text(state.current_value) if state and (state.dirty or state.invalid) else cell.display_value
+            if needle in text.casefold():
+                return True
+        return False
 
     def matching_rows(self, query: str) -> frozenset[int] | None:
         """Row numbers whose displayed cell text contains the query, or None when the query is empty (show all)."""

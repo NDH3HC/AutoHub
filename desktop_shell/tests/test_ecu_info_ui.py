@@ -123,12 +123,14 @@ def test_filter_on_empty_rows_returns_empty() -> None:
 
 # --- module and pages (Qt) -----------------------------------------------------------
 
-def test_ecu_info_is_a_test_navigation_entry_after_the_existing_three() -> None:
+def test_ecu_info_is_a_test_navigation_entry_under_project_data() -> None:
     from app.testing.module import build_test_module
 
     module = build_test_module(lambda _module, _entry: None)
-    assert [entry.key for entry in module.navigation] == ["overview", "suites", "results", "ecu_info", "system_matrix", "hw_info", "kom_info", "mastersheet"]
-    assert [entry.label for entry in module.navigation][3] == "ECU Info"
+    assert [entry.key for entry in module.navigation] == ["overview", "ecu_info", "system_matrix", "hw_info", "kom_info", "mastersheet"]
+    ecu = next(entry for entry in module.navigation if entry.key == "ecu_info")
+    assert ecu.label == "ECU Info"
+    assert ecu.group == "Project Data"
 
 
 def test_overview_without_a_file_shows_the_prompt(qapp, themed) -> None:

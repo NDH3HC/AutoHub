@@ -110,8 +110,15 @@ TitleBar: [pinButton] [moreButton] [other controls]
   pin button. `TitleBar` and `MoreMenu` hold no pin state of their own; do not add `_pinned` flags to them.
 - The pin button sits before More, is hidden with `setVisible`, and is never recreated, so hiding it leaves
   no blank gap. Clicking it unpins and hides it at once. Its hover uses the subtle history-button style.
-- The Qt flag is `Qt.WindowStaysOnTopHint`, applied through `_apply_always_on_top_flag()`. `setWindowFlags`
-  recreates the native handle, so the method captures visibility, maximized state, and `normalGeometry()`
+- Windows: the pin changes only the Z-order of the existing HWND. `app/shell/always_on_top.py` calls
+  `user32.SetWindowPos` with `HWND_TOPMOST` or `HWND_NOTOPMOST` and `SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE`.
+  It never calls `setWindowFlags`, `hide`, `show`, `setGeometry`, or `activateWindow` for the pin, so the window
+  stays visible and the handle is not recreated. A failed call raises `AlwaysOnTopError`; the logical state and
+  the pin indicator keep their previous values.
+- Other platforms: the Qt `Qt.WindowStaysOnTopHint` fallback. `setWindowFlags` recreates the native handle, so that path
+  captures visibility, maximized state, and `normalGeometry()` and restores them afterwards.
+- Tests replace the native backend with `tests/always_on_top_fakes.py` through an autouse fixture in `tests/conftest.py`.
+  Use `is_window_always_on_top(window)`, not `windowFlags()`, to read the pin state.
   first and restores them afterwards. A `changeEvent` restore from minimized re-applies the pending flag.
 - Persistence: session-only, by decision. `SettingsStore` backs the Settings page, and a pin that restores
   on launch with no matching Settings control could leave the window stuck on top. Revisit only if a

@@ -13,6 +13,7 @@ from app.jobs.office_job import shutdown_office_jobs
 from app.models import ModuleDefinition
 from app.modules.registry import ModuleRegistry
 from app.navigation_history import NavigationHistory
+from app.shell.always_on_top import AlwaysOnTopError, is_window_always_on_top, set_window_always_on_top
 from app.shell.app_bar import AppBar
 from app.shell.content_area import ContentArea
 from app.shell.edge_resizer import EdgeResizer
@@ -106,7 +107,6 @@ class MainWindow(QMainWindow):
         self._registry = registry
         # Session-only: the pin is not persisted and every launch starts unpinned.
         self._always_on_top = False
-        self._applying_flags = False
         self._auto_collapse_app_bar = False
         self._keep_running_on_close = keep_running_on_close or (lambda: False)
         self._on_hidden_to_tray = on_hidden_to_tray or (lambda: None)
@@ -184,37 +184,34 @@ class MainWindow(QMainWindow):
         self.set_always_on_top(not self._always_on_top)
 
     def set_always_on_top(self, enabled: bool) -> None:
+        """Applies the native Z-order first; the logical state changes only after that succeeds."""
+        if enabled == self._always_on_top:
+            return
+        # A minimized window takes its pin on restore; changeEvent applies it.
+        if not self.isMinimized() and not self._apply_native_always_on_top(enabled):
+            self.title_bar.set_pinned(self._always_on_top)
+            return
+        self._set_always_on_top_state(enabled)
+
+    def _set_always_on_top_state(self, enabled: bool) -> None:
         if enabled == self._always_on_top:
             return
         self._always_on_top = enabled
         self.alwaysOnTopChanged.emit(enabled)
-        if not self.isMinimized():
-            self._apply_always_on_top_flag()
 
-    def _apply_always_on_top_flag(self) -> None:
-        """Qt rebuilds the native handle when window flags change, so geometry and maximized state are restored."""
-        if self._applying_flags or self._has_always_on_top_flag() == self._always_on_top:
-            return
-        self._applying_flags = True
+    def _apply_native_always_on_top(self, enabled: bool) -> bool:
         try:
-            was_visible = self.isVisible()
-            was_maximized = self.isMaximized()
-            geometry = self.normalGeometry() if was_maximized else self.geometry()
-            flags = self.windowFlags() & ~Qt.WindowType.WindowStaysOnTopHint
-            if self._always_on_top:
-                flags |= Qt.WindowType.WindowStaysOnTopHint
-            self.setWindowFlags(flags)
-            self.setGeometry(geometry)
-            if was_visible:
-                if was_maximized:
-                    self.showMaximized()
-                else:
-                    self.show()
-        finally:
-            self._applying_flags = False
+            set_window_always_on_top(self, enabled)
+        except AlwaysOnTopError:
+            return False
+        return True
 
-    def _has_always_on_top_flag(self) -> bool:
-        return bool(self.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
+    def _reconcile_always_on_top(self) -> None:
+        """Re-asserts a pending pin on the native window; adopts the native state if the OS refuses."""
+        if self.isMinimized() or is_window_always_on_top(self) == self._always_on_top:
+            return
+        if not self._apply_native_always_on_top(self._always_on_top):
+            self._set_always_on_top_state(is_window_always_on_top(self))
 
     @property
     def content_open_policy(self) -> ContentOpenPolicy:
@@ -239,6 +236,7 @@ class MainWindow(QMainWindow):
         if state & Qt.WindowState.WindowMinimized:
             self.setWindowState(state & ~Qt.WindowState.WindowMinimized)
         self.show()
+        self._reconcile_always_on_top()
         self.raise_()
         self.activateWindow()
 
@@ -284,9 +282,8 @@ class MainWindow(QMainWindow):
             self.title_bar.set_maximized(maximized)
             self._root.set_maximized(maximized)
             self._border_overlay.set_radius(self._root.radius)
-            if not self.isMinimized():
-                # Applies a pin that was chosen while minimized.
-                self._apply_always_on_top_flag()
+            # Applies a pin that was chosen while minimized.
+            self._reconcile_always_on_top()
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
@@ -353,7 +350,6 @@ class MainWindow(QMainWindow):
         self._shortcuts.register("search", "Ctrl+E", self.title_bar.search_box.activate)
         self._shortcuts.register("settings-search", "Ctrl+F", self._focus_settings_search)
         self._shortcuts.register("search-exit", "Esc", self._exit_search)
-        self._shortcuts.register("test-run", "Ctrl+Return", self._run_test_suite)
         self._shortcuts.bind_app_bar(self.app_bar, self.select_module, self._module_title)
 
     def _module_title(self, key: str) -> str:
@@ -371,18 +367,6 @@ class MainWindow(QMainWindow):
             return
         if self.title_bar.search_box.is_active:
             self.title_bar.search_box.deactivate()
-            return
-        self._forward_to_test_page("cancel_run")
-
-    def _run_test_suite(self) -> None:
-        self._forward_to_test_page("run_selected")
-
-    def _forward_to_test_page(self, method: str) -> None:
-        if self._current_module_key != "test":
-            return
-        target = getattr(self.content_area.current_page(), method, None)
-        if callable(target):
-            target()
 
     def _restore(self, location: Location | None) -> None:
         if location is not None:

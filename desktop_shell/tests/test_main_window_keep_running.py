@@ -18,6 +18,7 @@ from app.core.content_open import ContentOpenMode, ContentOpenPolicy
 from app.main_window import MainWindow
 from app.modules.demo_modules import create_demo_modules
 from app.modules.registry import ModuleRegistry
+from app.shell.always_on_top import is_window_always_on_top
 from app.shell.tray import TrayController
 
 
@@ -303,8 +304,6 @@ def test_refresh_tray_never_creates_a_second_icon(make_window, prefs, tray_avail
 
 # --- pin interaction -------------------------------------------------------------------
 
-_STAYS_ON_TOP = Qt.WindowType.WindowStaysOnTopHint
-
 
 def test_pinned_window_stays_pinned_across_tray_round_trip(make_window, prefs, tray_available, qapp) -> None:
     win = make_window()
@@ -318,7 +317,7 @@ def test_pinned_window_stays_pinned_across_tray_round_trip(make_window, prefs, t
     qapp.processEvents()
 
     assert win.always_on_top is True
-    assert bool(win.windowFlags() & _STAYS_ON_TOP)
+    assert is_window_always_on_top(win) is True
     assert win.title_bar.pin_action().isChecked() is True
 
 
@@ -331,7 +330,7 @@ def test_unpinned_window_stays_unpinned_across_tray_round_trip(make_window, pref
     qapp.processEvents()
 
     assert win.always_on_top is False
-    assert not bool(win.windowFlags() & _STAYS_ON_TOP)
+    assert is_window_always_on_top(win) is False
     assert win.title_bar.pin_action().isChecked() is False
 
 

@@ -1,4 +1,4 @@
-"""Light and Dark theme checks for the PowerPoint Overview card and Privacy password icons.
+"""Light and Dark theme checks for the Overview card and Privacy password icons.
 
 Each theme is applied with the real ThemeManager, so the stylesheet is the one the app installs. The checks read the
 resolved colour tokens rather than hardcoded values, so they fail if a theme stops styling these controls.
@@ -36,10 +36,9 @@ def test_theme_tokens_differ_between_light_and_dark() -> None:
 
 
 def test_overview_card_is_styled_with_active_theme_tokens(qapp, themed) -> None:
-    from app.testing.suite_card import SuiteCard
-    from app.testing.suite_registry import PPTX_SUITE
+    from app.testing.excel_pages import _NavCard
 
-    card = SuiteCard(PPTX_SUITE, lambda _suite_id: None)
+    card = _NavCard("ecu_info", "ECU Info", "Read ECU settings, variants and events", "device", lambda _key: None, None)
     card.show()
     qapp.processEvents()
     try:
@@ -51,9 +50,6 @@ def test_overview_card_is_styled_with_active_theme_tokens(qapp, themed) -> None:
         assert themed.text_primary in qapp.styleSheet()
         title = card.findChild(QLabel, "cardTitle")
         assert title is not None and title.isVisible()
-        button = card.open_button
-        assert button.objectName() == "primaryButton"
-        assert button.isVisible() and button.isEnabled()
     finally:
         card.close()
 

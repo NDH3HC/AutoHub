@@ -30,7 +30,8 @@ python -m pytest tests -k "overview or theme or layout" -q
 | Pin check mark out of sync with the window | Menu state set without `set_always_on_top`, or the `alwaysOnTopChanged` connection is missing | `MainWindow.set_always_on_top`, `_connect_signals`, and `TitleBar.set_pinned` |
 | Pin indicator visible after unpin, or missing while pinned | `set_pinned` not wired to `alwaysOnTopChanged`, or `unpinRequested` not connected | `_connect_signals` in `main_window.py` and `TitleBar._pin_button` |
 | Pin indicator leaves a blank gap or a duplicate pin button appears | Button recreated or inserted more than once instead of `setVisible` | `TitleBar.__init__` (`pinButton`) |
-| Window loses maximized or geometry after pin toggle | `setWindowFlags` without the restore in `_apply_always_on_top_flag` | `MainWindow._apply_always_on_top_flag` |
+| Whole window flashes or closes/reopens on pin toggle | A Windows pin path calls `setWindowFlags` or `hide`/`show` | `app/shell/always_on_top.py` must use `SetWindowPos` only on Windows |
+| Window loses maximized or geometry after pin toggle (non-Windows) | Qt fallback `setWindowFlags` without the restore | `app/shell/always_on_top.py` `_set_qt_flag` |
 | Pinned window restores on top while minimized | Flag applied while minimized | `set_always_on_top` skips minimized; `changeEvent` re-applies on restore |
 | Back from Settings goes to the wrong page | `_show(record=...)` or `NavigationHistory.visit` de-duplication | `MainWindow.open_settings`, `_restore`, `navigation_history.py` |
 | Settings opens on Appearance, Privacy, or a password child instead of General | `open_default()` not reached, or `DEFAULT_SECTION` changed | `MainWindow.open_settings` and `settings/module.py` (`DEFAULT_SECTION`) |
@@ -40,7 +41,7 @@ python -m pytest tests -k "overview or theme or layout" -q
 | Two tray icons appear | A second `TrayController` was created | Only `MainWindow.__init__` creates one; grep for `TrayController(` |
 | Tray Exit hides to tray again | Explicit exit flag not set before `close()` | `MainWindow.request_exit` must set `_explicit_exit` first |
 | Tray restore shows a different page | `restore_from_tray` navigated or the window was recreated | It must only call `show`, `raise_`, and `activateWindow` |
-| Pin lost after tray restore | A pin change bypassed `set_always_on_top` | `_apply_always_on_top_flag` runs through `show()` on restore |
+| Pin lost after tray restore | Native topmost not reasserted on restore | `MainWindow.restore_from_tray` calls `_reconcile_always_on_top` |
 
 ## Manual Windows smoke checks
 

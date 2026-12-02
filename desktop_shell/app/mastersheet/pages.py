@@ -6,7 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QFileDialog,
@@ -89,6 +89,8 @@ class MasterSheetPage(QWidget):
         self._runner.cancelled.connect(self._on_job_cancelled)
         self._updating = False
         self._row_numbers: list[int] = []
+        self._table_row_of: dict[int, int] = {}
+        self._table_col_of: dict[int, int] = {}
 
         self._open = QPushButton("Open MasterSheet", self)
         self._open.setObjectName("masterSheetOpen")
@@ -343,8 +345,12 @@ class MasterSheetPage(QWidget):
     def _on_save_finished(self, session: S.MasterSheetSession, outcome: S.SaveOutcome) -> None:
         if self._vm.session is not session:
             return
-        self._report_save(S.commit(session, outcome))
-        self._render()
+        result = S.commit(session, outcome)
+        self._report_save(result)
+        if result.ok:
+            self._refresh_saved_cells(outcome.saved)
+        else:
+            self._render()
 
     def _save_as_clicked(self) -> None:
         if self._busy or not self._vm.is_loaded:
@@ -375,7 +381,10 @@ class MasterSheetPage(QWidget):
                 self._start_save_as(path, allow_overwrite=True)
             return
         self._report_save(result)
-        self._render()
+        if result.ok:
+            self._refresh_saved_cells(outcome.saved)
+        else:
+            self._render()
 
     def _report_save(self, result: S.SaveResult) -> None:
         if result.ok:
@@ -398,8 +407,40 @@ class MasterSheetPage(QWidget):
         result = self._vm.edit(int(row), int(column), item.text())
         if not result.ok:
             self._status.setText(result.reason)
-        self._render()
+        self._refresh_item((int(row), int(column)))
+        self._reveal_edited_row(int(row))
+        self._update_edit_state()
         self.changed.emit()
+
+    def _reveal_edited_row(self, row_number: int) -> None:
+        """Re-test only the edited row against an active search; an empty search costs nothing."""
+        query = self._search.text()
+        if not query.strip():
+            return
+        table_row = self._table_row_of.get(row_number)
+        if table_row is None:
+            return
+        self._table.setRowHidden(table_row, not self._vm.row_matches(row_number, query))
+
+    def _refresh_item(self, address: tuple[int, int]) -> None:
+        """Show the model's state for one edited cell: text, dirty brush, invalid tooltip. Nothing else is touched."""
+        table_row = self._table_row_of.get(address[0])
+        table_col = self._table_col_of.get(address[1])
+        cell = self._vm.cell_view(address)
+        if table_row is None or table_col is None or cell is None:
+            return
+        item = self._table.item(table_row, table_col)
+        if item is None:
+            return
+        with QSignalBlocker(self._table):
+            item.setText(cell.text)
+            item.setBackground(_INVALID_BRUSH if cell.invalid else _DIRTY_BRUSH if cell.dirty else QBrush())
+            item.setToolTip(cell.error if cell.invalid else "")
+
+    def _update_edit_state(self) -> None:
+        """Counters and buttons once per committed edit, with no grid or record scan."""
+        self._modified.setText(f"Modified: {self._vm.dirty_count} cells")
+        self._update_buttons()
 
     # --- rendering ----------------------------------------------------------------------
 
@@ -416,9 +457,13 @@ class MasterSheetPage(QWidget):
             self._table.setHorizontalHeaderLabels(list(headers))
             self._table.setRowCount(len(rows))
             self._row_numbers = []
+            self._table_row_of = {}
+            self._table_col_of = {}
             for index, row in enumerate(rows):
                 self._row_numbers.append(row.row_number)
+                self._table_row_of[row.row_number] = index
                 for column_index, cell in enumerate(row.cells):
+                    self._table_col_of.setdefault(cell.column, column_index)
                     item = QTableWidgetItem(cell.text)
                     item.setData(_ROW_ROLE, row.row_number)
                     item.setData(_COL_ROLE, cell.column)
@@ -436,6 +481,30 @@ class MasterSheetPage(QWidget):
             self._updating = False
 
         self._apply_search()
+        self._records.setText(f"Records: {self._vm.record_count}")
+        self._modified.setText(f"Modified: {self._vm.dirty_count} cells")
+        self._update_buttons()
+
+    def _refresh_saved_cells(self, saved: frozenset[tuple[int, int]]) -> None:
+        """Clear the dirty state of the saved cells only: no rebuild, selection, scroll and search are kept."""
+        self._updating = True
+        try:
+            for address in saved:
+                table_row = self._table_row_of.get(address[0])
+                table_col = self._table_col_of.get(address[1])
+                if table_row is None or table_col is None:
+                    continue
+                item = self._table.item(table_row, table_col)
+                if item is None:
+                    continue
+                cell = self._vm.cell_view(address)
+                if cell is None:
+                    continue
+                item.setText(cell.text)
+                item.setBackground(QBrush())
+                item.setToolTip("")
+        finally:
+            self._updating = False
         self._records.setText(f"Records: {self._vm.record_count}")
         self._modified.setText(f"Modified: {self._vm.dirty_count} cells")
         self._update_buttons()

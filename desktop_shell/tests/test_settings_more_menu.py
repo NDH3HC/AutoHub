@@ -24,6 +24,7 @@ from app.settings.module import build_settings_module
 from app.settings.pages import SettingsPage
 from app.settings.privacy.privacy_page import PrivacyPage
 from app.settings.store import SettingsStore
+from app.shell.always_on_top import is_window_always_on_top
 from app.shell.more_menu import MoreMenu
 from app.testing.module import build_test_module
 from app.theme.qss import build_stylesheet
@@ -151,6 +152,55 @@ def test_more_button_has_accessible_name_and_tooltip(window) -> None:
     button = _more_button(window)
     assert button.toolTip() == "More options"
     assert button.accessibleName() == "More options"
+
+
+# --- cursors -------------------------------------------------------------------------
+
+def test_more_button_uses_pointing_hand_cursor(window) -> None:
+    assert _more_button(window).cursor().shape() == Qt.CursorShape.PointingHandCursor
+
+
+def test_visible_pin_indicator_uses_pointing_hand_cursor(window, qapp) -> None:
+    window.toggle_always_on_top()
+    qapp.processEvents()
+    indicator = _pin_indicator(window)
+    assert indicator.isVisible()
+    assert indicator.cursor().shape() == Qt.CursorShape.PointingHandCursor
+
+
+def test_hidden_pin_indicator_is_not_interactive(window, qapp) -> None:
+    indicator = _pin_indicator(window)
+    assert indicator.isHidden()
+    assert not indicator.isVisibleTo(window.title_bar)
+
+
+def test_more_menu_uses_pointing_hand_cursor_for_its_actions(window, qapp) -> None:
+    menu = _open_more(window, qapp)
+    assert menu.cursor().shape() == Qt.CursorShape.PointingHandCursor
+    _press_escape(menu)
+    qapp.processEvents()
+
+
+def test_title_bar_drag_area_keeps_default_cursor(window) -> None:
+    assert window.title_bar.cursor().shape() == Qt.CursorShape.ArrowCursor
+
+
+def test_pin_and_settings_actions_remain_functional_with_cursor(window, qapp, no_dialog_exec) -> None:
+    menu = _open_more(window, qapp)
+    menu.pin_action().trigger()
+    qapp.processEvents()
+    assert window.always_on_top is True
+    assert window.title_bar.pin_action().isChecked() is True
+
+    window.toggle_always_on_top()
+    qapp.processEvents()
+    assert window.always_on_top is False
+
+    menu = _open_more(window, qapp)
+    menu.settings_action().trigger()
+    qapp.processEvents()
+    assert window._current_module_key == "settings"
+    assert no_dialog_exec == []
 
 
 # --- menu behavior -------------------------------------------------------------------
@@ -327,12 +377,11 @@ def test_app_bar_slot_shortcuts_stay_bound_and_menu_keys_are_not_duplicated(wind
 
 # --- Pin window on top ---------------------------------------------------------------
 
-_STAYS_ON_TOP = Qt.WindowType.WindowStaysOnTopHint
 _FRAMELESS = Qt.WindowType.FramelessWindowHint
 
 
 def _on_top(win: MainWindow) -> bool:
-    return bool(win.windowFlags() & _STAYS_ON_TOP)
+    return is_window_always_on_top(win)
 
 
 def test_pin_item_is_checkable_and_starts_unpinned(window) -> None:

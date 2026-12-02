@@ -74,6 +74,35 @@ Shared Excel and Office helpers used here: `app/core/excel/ooxml_safety.py`, `oo
 - Non-finite floats are rejected at save time: "NaN and infinity cannot be written." (`writer.py`). They are
   not rejected by `normalize_edit` (known gap).
 
+### Cell edit UI path (verified)
+
+The table's default item editor holds typing locally. One user commit (Enter or focus out) produces one
+`itemChanged`. Keystrokes never reach the document.
+
+Commit once, then:
+
+1. `MasterSheetPage._on_item_changed` runs once per commit and calls `MasterSheetViewModel.edit` once.
+2. `MasterSheetDocument.edit` validates one value and updates one `CellState`. Row, cell and column lookups are O(1)
+   (`_lookup_indexes`, reset when a verified Save replaces the model).
+3. The dirty index and the invalid index are updated for that one address (`_track`, `_invalid`).
+   `dirty_count`, `is_dirty` and `has_invalid` read those sets and never scan cells.
+4. `_refresh_item` updates the one edited item (text, dirty brush, tooltip) inside `QSignalBlocker`, so the item's
+   own `itemChanged` does not re-enter the handler.
+5. `_reveal_edited_row` runs only when a search is active and re-tests only the edited row (`row_matches`).
+   An empty search does no filter work.
+6. `_update_edit_state` updates the Modified count and the buttons once.
+
+Prohibited on the edit path:
+
+- a full `_render()` after a cell edit
+- a full document dirty or invalid scan
+- a per-keystroke document commit, or a per-keystroke `itemChanged` handler
+- `resizeColumnsToContents`, `resizeRowsToContents` or any column auto-resize on edit
+- a worker job per cell edit (edits stay on the UI thread)
+- a `matching_rows` or `rows()` call on edit
+
+Rejected edits show the cell-specific reason, keep the stored value, and never rebuild the grid.
+
 ## Save error codes
 
 `NOTHING_TO_SAVE`, `SOURCE_CHANGED`, `SAME_AS_SOURCE`, `DESTINATION_EXISTS`, `DESTINATION_INVALID`,
@@ -105,6 +134,32 @@ and on discard, so a stale result is dropped.
 - The sync `save` / `save_as` wrap the same transaction, so tests and tools behave as before.
 - Office rule: see the office-core skill, Background jobs.
 
+### Save ownership (verified)
+
+The MasterSheet Save worker owns:
+
+- targeted OOXML write and package comparison
+- ZIP integrity and decompressed part checks
+- reopen verification of the written file, including the editable layout check
+- hashing and the new source fingerprint
+- backup cleanup
+
+The UI thread owns only:
+
+- the generation and session check
+- `mark_saved` for the saved coordinates (O(saved cells))
+- a targeted refresh of the saved cells, with one status and one button update
+- status and button state
+
+Rules that follow from this:
+
+- The worker receives a `snapshot_session` copy that holds only dirty cell states. It never receives the live document.
+- The worker returns one `SaveOutcome` with the saved coordinates and their re-read values and display text.
+- The document tracks dirty addresses in an index, so `dirty_count`, `is_dirty`, and `dirty_cells` are O(dirty).
+- A successful Save does not rebuild the table. `_render` runs only on failure. A saved cell that is not in the current
+  table (for example, when a search hides it) is skipped by the targeted refresh.
+- Stage text is emitted once per transition: `Writing MasterSheet...`, `Verifying workbook...`, `Finalizing Save...`.
+
 ## Tests
 
 Tests run from `desktop_shell/`:
@@ -129,6 +184,10 @@ python -m pytest tests -k mastersheet -q
 | `test_mastersheet_package_writer.py` | Only expected parts change; the source is never modified |
 | `test_mastersheet_save.py` | Guarded Save, Save As, external-change protection, `mark_saved` only on success |
 | `test_mastersheet_ui.py` | Open, read-only rules, edit, save, Save As, search, leave guard |
+| `test_mastersheet_edit_responsiveness.py` | One commit: one edit, no render, no resize, one-cell state, O(1) counters, search |
+| `test_mastersheet_save_operation_counts.py` | Save commit writes only saved cells; no full render on success |
+| `test_mastersheet_save_responsiveness.py` | Save worker thread placement and UI responsiveness while verifying |
+| `test_mastersheet_hidden_refresh.py` | Saved cells hidden by search: model clean, visible text and style correct |
 
 Sample-backed tests use `data/samples/MasterSheet` and copy each workbook to a temp folder before reading.
 Repository samples and templates are READ ONLY. Any test that saves, backs up, round-trips, or patches a package

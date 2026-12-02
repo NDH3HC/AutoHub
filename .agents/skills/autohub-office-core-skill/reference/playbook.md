@@ -20,8 +20,9 @@ Use this file with [SKILL.md](../SKILL.md). Every message quoted here is copied 
 | "Destination already exists and overwrite is not allowed." | `validate_destination` | `allow_overwrite` is `False`. |
 | "Destination folder does not exist." | `validate_destination` | Parent missing. `temp_path_for` would fail without this check. |
 | Temp files left behind in a folder | `temp_path_for` and `remove_quietly` | Temp names look like `.<stem>.<random>.tmp<suffix>`. Check the `finally` block calls `remove_quietly(temp)`. |
-| MasterSheet save writes a backup on every save | `save_service.save` | `create_backup(source)` runs every time, into the source folder. This is current behavior. |
-| "The file was written but could not be re-read to confirm it." | `_PostWriteError` in `save_service.py` | The write succeeded, then `_adopt` failed. Report it as written, not as failed. |
+| MasterSheet save writes a backup on every save | `_transact_save` in `save_service.py` | `create_backup(source)` runs every time, into the source folder. This is current behavior. |
+| "The file was written but could not be re-read to confirm it." | `_PostWriteError` in `save_service.py` | The write succeeded, then the worker's re-read or layout check failed. Report it as written, not as failed. |
+| Save UI freezes during the verify stage | `_on_save_finished` / `_refresh_saved_cells` in `mastersheet/pages.py`, `mark_saved` in `document.py` | Heavy work must be in the worker. The UI commit must be O(saved). A full `_render` or an O(workbook) scan on success is a regression. |
 | Shared error not shown in a feature | Consumer's `except` clauses | Each consumer maps errors itself. Add the mapping at the consumer boundary, not in this package. |
 
 ## Adding an Office consumer (checklist)

@@ -1,4 +1,4 @@
-"""Test module definition: Overview, Suites, Results, ECU Info. Each navigation entry is backed by a Qt page."""
+"""Test module definition: Overview and Project Data pages. Each navigation entry is backed by a Qt page."""
 
 from __future__ import annotations
 
@@ -13,14 +13,9 @@ from app.mastersheet.pages import MasterSheetPage
 from app.mastersheet.view_model import MasterSheetViewModel
 from app.models import ModuleDefinition, NavigationEntry
 from app.system_matrix.pages import SystemMatrixPage, SystemMatrixSession
-from app.testing.excel_pages import ExcelSession, build_test_pages
-from app.testing.pptx_pages import PptxSession
+from app.testing.excel_pages import ProjectSessions, build_test_pages
 
 NavigateFn = Callable[[str, str], None]
-
-
-def _build_pptx_session() -> PptxSession:
-    return PptxSession()
 
 
 def _ecu_info_page(session: EcuInfoSession) -> QWidget:
@@ -48,13 +43,19 @@ def _ecu_info_page(session: EcuInfoSession) -> QWidget:
 
 
 def build_test_module(navigate: NavigateFn) -> ModuleDefinition:
-    session = ExcelSession()
-    pptx_session = _build_pptx_session()
     ecu_session = EcuInfoSession()
     system_matrix_session = SystemMatrixSession()
     hw_info_session = HwInfoSession()
     kom_info_session = KoMInfoSession()
     mastersheet_view_model = MasterSheetViewModel()
+
+    project = ProjectSessions(
+        ecu=ecu_session,
+        system_matrix=system_matrix_session,
+        hw_info=hw_info_session,
+        kom_info=kom_info_session,
+        mastersheet=mastersheet_view_model,
+    )
 
     def page_factory(module: ModuleDefinition, entry: NavigationEntry) -> QWidget:
         if entry.key == "ecu_info":
@@ -67,7 +68,7 @@ def build_test_module(navigate: NavigateFn) -> ModuleDefinition:
             return KoMInfoPage(kom_info_session)
         if entry.key == "mastersheet":
             return MasterSheetPage(mastersheet_view_model)
-        return build_test_pages(module, entry, session, navigate, pptx_session)
+        return build_test_pages(module, entry, navigate, project)
 
     return ModuleDefinition(
         key="test",
@@ -75,13 +76,11 @@ def build_test_module(navigate: NavigateFn) -> ModuleDefinition:
         icon="test",
         navigation=(
             NavigationEntry(key="overview", label="Overview", icon="test"),
-            NavigationEntry(key="suites", label="Suites", icon="list"),
-            NavigationEntry(key="results", label="Results", icon="chart"),
-            NavigationEntry(key="ecu_info", label="ECU Info", icon="device"),
-            NavigationEntry(key="system_matrix", label="System Matrix", icon="list"),
-            NavigationEntry(key="hw_info", label="HW Info", icon="list"),
-            NavigationEntry(key="kom_info", label="KoM Info", icon="list"),
-            NavigationEntry(key="mastersheet", label="MasterSheet", icon="list"),
+            NavigationEntry(key="ecu_info", label="ECU Info", icon="device", group="Project Data"),
+            NavigationEntry(key="system_matrix", label="System Matrix", icon="list", group="Project Data"),
+            NavigationEntry(key="hw_info", label="HW Info", icon="list", group="Project Data"),
+            NavigationEntry(key="kom_info", label="KoM Info", icon="list", group="Project Data"),
+            NavigationEntry(key="mastersheet", label="MasterSheet", icon="list", group="Project Data"),
         ),
         page_factory=page_factory,
     )

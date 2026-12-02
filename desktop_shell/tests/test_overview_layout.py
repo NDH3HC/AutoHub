@@ -1,4 +1,4 @@
-"""Test > Overview suite-card grid: column count, equal widths, top-left placement, and Open Suite routing."""
+"""Test > Overview card grid: column count, equal widths, wrap, and rebuild-on-change."""
 
 from __future__ import annotations
 
@@ -7,9 +7,7 @@ from PySide6.QtCore import QCoreApplication, QSize
 from PySide6.QtWidgets import QApplication
 
 from app.testing import excel_pages
-from app.testing.excel_pages import OverviewPage, SuiteCardGrid
-from app.testing.suite_card import SuiteCard
-from app.testing.suite_registry import SUITES
+from app.testing.excel_pages import OverviewPage, SuiteCardGrid, _NavCard
 
 
 @pytest.fixture(scope="module")
@@ -20,12 +18,13 @@ def qapp():
     return existing or QApplication([])
 
 
-def _cards(page: OverviewPage) -> list[SuiteCard]:
-    return page.findChildren(SuiteCard)
+def _cards(page: OverviewPage) -> list[_NavCard]:
+    return _grid(page).findChildren(_NavCard)
 
 
 def _grid(page: OverviewPage) -> SuiteCardGrid:
-    return page.findChild(SuiteCardGrid)
+    # The Project Data grid is created first, so it is the first grid holding navigation cards.
+    return next(grid for grid in page.findChildren(SuiteCardGrid) if grid.findChildren(_NavCard))
 
 
 def _place(qapp, page: OverviewPage, width: int) -> None:
@@ -34,30 +33,29 @@ def _place(qapp, page: OverviewPage, width: int) -> None:
     qapp.processEvents()
 
 
-def test_current_suites_are_laid_out_left_aligned_in_one_row(qapp) -> None:
-    page = OverviewPage("test", lambda *_: None, lambda _id: None)
+def test_project_data_cards_are_laid_out_two_per_row_on_a_wide_window(qapp) -> None:
+    page = OverviewPage("test", lambda *_: None)
     _place(qapp, page, 1200)
     try:
         cards = _cards(page)
-        assert len(cards) == len(SUITES) == 2
+        assert len(cards) == len(excel_pages._PROJECT_DATA_CARDS) == 5
         grid = _grid(page).layout()
-        positions = [grid.getItemPosition(grid.indexOf(card)) for card in cards]
-        assert positions == [(0, 0, 1, 1), (0, 1, 1, 1)]
-        left = [card.geometry().left() for card in cards]
-        assert left == sorted(left)
+        positions = [grid.getItemPosition(grid.indexOf(card))[:2] for card in cards]
+        assert positions == [(0, 0), (0, 1), (1, 0), (1, 1), (2, 0)]
         assert cards[0].geometry().top() == cards[1].geometry().top()
-        assert cards[0].width() == cards[1].width()
+        # Column widths are integer-split, so the two cards may differ by one pixel.
+        assert abs(cards[0].width() - cards[1].width()) <= 1
     finally:
         page.close()
 
 
 def test_empty_third_column_is_not_stretched(qapp) -> None:
-    page = OverviewPage("test", lambda *_: None, lambda _id: None)
+    page = OverviewPage("test", lambda *_: None)
     _place(qapp, page, 1200)
     try:
-        first, second = _cards(page)
-        # Two cards occupy the first two columns and do not fill the row.
-        assert second.geometry().right() < page.width() - 100
+        second = _cards(page)[1]
+        # Cards stay within the Overview content cap instead of stretching across the page.
+        assert second.geometry().right() <= excel_pages._OVERVIEW_MAX_WIDTH
     finally:
         page.close()
 
@@ -72,21 +70,21 @@ def test_column_count_follows_width_and_is_capped_at_three(qapp) -> None:
 
 
 def test_cards_wrap_when_the_window_is_narrow(qapp) -> None:
-    page = OverviewPage("test", lambda *_: None, lambda _id: None)
+    page = OverviewPage("test", lambda *_: None)
     _place(qapp, page, 320)
     try:
         cards = _cards(page)
         grid = _grid(page).layout()
         rows = [grid.getItemPosition(grid.indexOf(card))[0] for card in cards]
-        assert rows == [0, 1]
-        assert cards[0].geometry().left() == cards[1].geometry().left()
+        assert rows == list(range(len(cards)))
+        assert len({card.geometry().left() for card in cards}) == 1
     finally:
         page.close()
 
 
 def test_layout_is_rebuilt_only_when_column_count_changes(qapp, monkeypatch) -> None:
     # The window width is the real input; the grid's width is set by the scroll area, so resize the page.
-    page = OverviewPage("test", lambda *_: None, lambda _id: None)
+    page = OverviewPage("test", lambda *_: None)
     _place(qapp, page, 1200)
     try:
         grid_widget = _grid(page)
@@ -111,22 +109,3 @@ def test_layout_is_rebuilt_only_when_column_count_changes(qapp, monkeypatch) -> 
         page.close()
 
 
-def test_open_suite_still_routes_the_clicked_card(qapp) -> None:
-    opened: list[str] = []
-    page = OverviewPage("test", lambda *_: None, opened.append)
-    _place(qapp, page, 1200)
-    try:
-        pptx_card = next(card for card in _cards(page) if card.suite_id == "pptx_handler")
-        pptx_card.open_button.click()
-        assert opened == ["pptx_handler"]
-    finally:
-        page.close()
-
-
-def test_grid_reuses_the_existing_suite_card_component(qapp) -> None:
-    page = OverviewPage("test", lambda *_: None, lambda _id: None)
-    try:
-        assert all(isinstance(card, SuiteCard) for card in _cards(page))
-        assert excel_pages.SUITES is SUITES
-    finally:
-        page.close()

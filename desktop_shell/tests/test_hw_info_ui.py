@@ -97,10 +97,11 @@ def _page(qapp) -> HwInfoPage:
 def test_hw_info_appears_under_test_navigation_before_kom_info() -> None:
     module = build_test_module(lambda _module, _entry: None)
 
-    assert module.navigation[-3].key == "hw_info"
-    assert module.navigation[-3].label == "HW Info"
-    assert module.navigation[-2].key == "kom_info"
-    assert module.navigation[-1].key == "mastersheet"
+    keys = [entry.key for entry in module.navigation]
+    assert keys.index("hw_info") + 1 == keys.index("kom_info")
+    hw = next(entry for entry in module.navigation if entry.key == "hw_info")
+    assert hw.label == "HW Info"
+    assert hw.group == "Project Data"
 
 
 def test_hw_info_page_is_built_from_the_test_module_factory(qapp) -> None:
@@ -117,7 +118,7 @@ def test_hw_info_page_is_built_from_the_test_module_factory(qapp) -> None:
 def test_existing_test_views_keep_their_keys_and_order() -> None:
     module = build_test_module(lambda _module, _entry: None)
 
-    assert [entry.key for entry in module.navigation][:5] == ["overview", "suites", "results", "ecu_info", "system_matrix"]
+    assert [entry.key for entry in module.navigation][:5] == ["overview", "ecu_info", "system_matrix", "hw_info", "kom_info"]
 
 
 # --- loading state ----------------------------------------------------------------------------------

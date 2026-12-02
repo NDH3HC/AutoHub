@@ -14,6 +14,8 @@ class NavigationEntry:
     label: str
     icon: str = "•"
     description: str = ""
+    # Empty group keeps the entry in the flat list; non-empty groups render a label above it.
+    group: str = ""
 
 
 PageFactory = Callable[["ModuleDefinition", NavigationEntry], QWidget]

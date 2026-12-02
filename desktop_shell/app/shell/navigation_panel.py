@@ -184,6 +184,7 @@ class NavigationPanel(QFrame):
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
         self._module_key: str | None = None
         self._items: dict[str, NavigationItem] = {}
+        self._group_labels: list[QLabel] = []
         self._open = True
         self._pending_collapse = QTimer(self)
         self._pending_collapse.setSingleShot(True)
@@ -236,8 +237,20 @@ class NavigationPanel(QFrame):
             self._list.removeWidget(item)
             item.setParent(None)
             item.deleteLater()
+        for label in self._group_labels:
+            self._list.removeWidget(label)
+            label.setParent(None)
+            label.deleteLater()
         self._items.clear()
+        self._group_labels.clear()
+        current_group = ""
         for entry in module.navigation:
+            if entry.group and entry.group != current_group:
+                current_group = entry.group
+                header = QLabel(entry.group.upper(), self)
+                header.setObjectName("navGroupLabel")
+                self._list.addWidget(header)
+                self._group_labels.append(header)
             item = NavigationItem(entry, self)
             item.clicked.connect(lambda _checked=False, key=entry.key: self.navigationSelected.emit(module.key, key))
             self._list.addWidget(item)

@@ -52,8 +52,10 @@ def _headers(table: QTableWidget) -> list[str]:
 
 def test_system_matrix_is_a_test_navigation_entry_after_ecu_info() -> None:
     module = build_test_module(lambda _module, _entry: None)
-    assert [entry.key for entry in module.navigation] == ["overview", "suites", "results", "ecu_info", "system_matrix", "hw_info", "kom_info", "mastersheet"]
-    assert [entry.label for entry in module.navigation][4] == "System Matrix"
+    assert [entry.key for entry in module.navigation] == ["overview", "ecu_info", "system_matrix", "hw_info", "kom_info", "mastersheet"]
+    system_matrix = next(entry for entry in module.navigation if entry.key == "system_matrix")
+    assert system_matrix.label == "System Matrix"
+    assert system_matrix.group == "Project Data"
 
 
 def test_option_column_is_hidden_when_unavailable_for_the_whole_workbook(qapp) -> None:
