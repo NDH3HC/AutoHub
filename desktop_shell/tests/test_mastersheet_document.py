@@ -112,6 +112,48 @@ def test_a_number_entered_in_a_text_cell_is_rejected_not_coerced() -> None:
     assert not result.ok and result.error_code == "TYPE_MISMATCH"
 
 
+@pytest.mark.parametrize("text", ["nan", "NaN", "inf", "-inf", "Infinity", "1e400"])
+def test_nan_and_infinity_text_is_rejected_for_a_number_cell(text: str) -> None:
+    result = normalize_edit(text, ValueType.NUMBER)
+    assert not result.ok and result.error_code == "INVALID_NUMBER"
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_nan_and_infinity_numbers_are_rejected_for_a_number_cell(value: float) -> None:
+    result = normalize_edit(value, ValueType.NUMBER)
+    assert not result.ok and result.error_code == "INVALID_NUMBER"
+
+
+def test_finite_numbers_are_still_accepted_for_a_number_cell() -> None:
+    assert normalize_edit("12", ValueType.NUMBER).value == 12
+    assert normalize_edit("0.5", ValueType.NUMBER).value == 0.5
+    assert normalize_edit(3.25, ValueType.NUMBER).value == 3.25
+
+
+def test_nan_text_is_still_ordinary_text_for_a_text_cell() -> None:
+    result = normalize_edit("nan", ValueType.TEXT)
+    assert result.ok and result.value == "nan"
+
+
+def test_rejected_non_finite_edit_does_not_become_a_dirty_change(tmp_path: Path) -> None:
+    document = _document(SIX_SAY, tmp_path)
+    address, state = next((k, s) for k, s in document.cells.items() if s.value_type is ValueType.TEXT)
+    original = state.original_value
+    state.value_type = ValueType.NUMBER  # exercise the number rule on a real, editable address
+    result = document.edit(address[0], address[1], float("inf"))
+    assert not result.ok
+    assert state.dirty is False
+    assert state.invalid is True
+    assert state.current_value == original
+
+
+def test_placeholder_texts_are_defined_once_and_shared() -> None:
+    from app.core.mastersheet import reader, values
+
+    assert reader.PLACEHOLDER_TEXTS is values.PLACEHOLDER_TEXTS
+    assert values.normalize_edit("yyyy/mm/dd", ValueType.TEXT).error_code == "PLACEHOLDER"
+
+
 # --- reverting ----------------------------------------------------------------------
 
 def test_editing_back_to_the_original_clears_dirty(tmp_path: Path) -> None:

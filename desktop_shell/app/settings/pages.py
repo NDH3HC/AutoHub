@@ -2,17 +2,46 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 
 from PySide6.QtCore import QEvent, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QEnterEvent, QMouseEvent, QPainter, QPaintEvent
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QLineEdit, QScrollArea, QStackedWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QScrollArea,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
 
-from app.settings.controls import SettingRow, SettingsCard, SettingsSeparator, ThemeSelector, ToggleSwitch
+from app.core.autostart import UNSUPPORTED_MESSAGE, AutoStartError, AutoStartService
+from app.settings.controls import (
+    ContentOpenSelector,
+    SettingRow,
+    SettingsCard,
+    SettingsSeparator,
+    ThemeSelector,
+    ToggleSwitch,
+)
 from app.settings.store import SettingsStore
 from app.shell.widgets import set_flag
 from app.theme.icons import draw_icon
 from app.theme.manager import ThemeManager
+
+
+@dataclass(frozen=True, slots=True)
+class SearchEntry:
+    """A findable Settings destination. `page` is the Settings page key; `target` is an optional child inside it."""
+
+    label: str
+    page: str
+    target: str = ""
 
 
 class SettingsSidebarItem(QFrame):
@@ -80,12 +109,14 @@ class SettingsSidebarItem(QFrame):
 
 class SettingsSidebar(QFrame):
     sectionSelected = Signal(str)
+    searchResultSelected = Signal(object)
 
     def __init__(self, selected: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("settingsSidebar")
         self.setFixedWidth(280)
         self._items: dict[str, SettingsSidebarItem] = {}
+        self._entries: list[SearchEntry] = []
         self._selected = selected
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 24, 16, 16)
@@ -105,6 +136,10 @@ class SettingsSidebar(QFrame):
         layout.addWidget(search)
         layout.addSpacing(12)
 
+        self._results_layout = QVBoxLayout()
+        self._results_layout.setSpacing(4)
+        layout.addLayout(self._results_layout)
+
         self._items_layout = QVBoxLayout()
         self._items_layout.setSpacing(4)
         layout.addLayout(self._items_layout)
@@ -119,10 +154,18 @@ class SettingsSidebar(QFrame):
         self._items_layout.addWidget(item)
         self._items[key] = item
 
-    def select(self, key: str) -> None:
+    def add_search_entries(self, entries: Iterable[SearchEntry]) -> None:
+        self._entries.extend(entries)
+        self._rebuild_results(self._search.text())
+
+    def highlight(self, key: str) -> None:
+        """Move the selection highlight without emitting `sectionSelected`."""
         self._selected = key
         for name, item in self._items.items():
             item.set_selected(name == key)
+
+    def select(self, key: str) -> None:
+        self.highlight(key)
         self.sectionSelected.emit(key)
 
     def focus_search(self) -> None:
@@ -133,6 +176,27 @@ class SettingsSidebar(QFrame):
         query = text.strip().lower()
         for item in self._items.values():
             item.setVisible(item.matches(query))
+        self._rebuild_results(text)
+
+    def _rebuild_results(self, text: str) -> None:
+        """Matches static labels only; no setting value is searched or shown here."""
+        while True:
+            item = self._results_layout.takeAt(0)
+            if item is None:
+                break
+            if item.widget() is not None:
+                item.widget().deleteLater()
+        query = text.strip().lower()
+        if not query:
+            return
+        for entry in self._entries:
+            if query not in entry.label.lower():
+                continue
+            button = QPushButton(entry.label, self)
+            button.setObjectName("settingsSearchResult")
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.clicked.connect(lambda _checked=False, found=entry: self.searchResultSelected.emit(found))
+            self._results_layout.addWidget(button)
 
 
 class SettingsPage(QFrame):
@@ -143,6 +207,7 @@ class SettingsPage(QFrame):
         self.setObjectName("settingsPage")
         self._pages: dict[str, QWidget] = {}
         self._default = selected
+        self._current: str | None = None
         self._stack = QStackedWidget(self)
 
         row = QHBoxLayout(self)
@@ -150,6 +215,7 @@ class SettingsPage(QFrame):
         row.setSpacing(0)
         self.sidebar = SettingsSidebar(selected, self)
         self.sidebar.sectionSelected.connect(self.show_section)
+        self.sidebar.searchResultSelected.connect(self._on_search_result)
         row.addWidget(self.sidebar)
         row.addWidget(self._stack, 1)
 
@@ -162,12 +228,49 @@ class SettingsPage(QFrame):
         if key == self._default:
             self.show_section(key)
 
-    def show_section(self, key: str) -> None:
-        if key in self._pages:
-            self._stack.setCurrentWidget(self._pages[key])
+    def register_search_entries(self, entries: Iterable[SearchEntry]) -> None:
+        self.sidebar.add_search_entries(entries)
+
+    def show_section(self, key: str) -> bool:
+        """Switch sections. A current page with unsaved work can refuse; the previous section then stays selected."""
+        target = self._pages.get(key)
+        if target is None:
+            return False
+        current = self._stack.currentWidget()
+        if target is not current and not _may_leave(current):
+            if self._current is not None:
+                self.sidebar.highlight(self._current)
+            return False
+        self._current = key
+        self.sidebar.highlight(key)
+        self._stack.setCurrentWidget(target)
+        return True
+
+    def open_default(self) -> bool:
+        """External entry point: show the default section (General) and drop any previous child.
+
+        Goes through show_section, so a dirty child keeps its guard and the page is reused, not rebuilt.
+        """
+        return self.show_section(self._default)
+
+    def open_target(self, key: str, target: str) -> None:
+        """Open a Settings destination, such as a Privacy child, inside this Settings page."""
+        if not self.show_section(key):
+            return
+        opener = getattr(self._pages[key], "open_target", None)
+        if callable(opener):
+            opener(target)
+
+    def _on_search_result(self, entry: SearchEntry) -> None:
+        self.open_target(entry.page, entry.target)
 
     def focus_search(self) -> None:
         self.sidebar.focus_search()
+
+
+def _may_leave(widget: QWidget | None) -> bool:
+    hook = getattr(widget, "prepare_leave", None)
+    return bool(hook()) if callable(hook) else True
 
 
 def scrollable(content: QWidget, parent: QWidget | None = None) -> QScrollArea:
@@ -180,9 +283,21 @@ def scrollable(content: QWidget, parent: QWidget | None = None) -> QScrollArea:
 
 
 class GeneralPage(QWidget):
-    def __init__(self, parent: QWidget | None = None) -> None:
+    """System card and content-open card. The Windows Run entry is the source of truth for auto-start."""
+
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        store: SettingsStore,
+        autostart: AutoStartService | None = None,
+        on_keep_running_changed: Callable[[bool], None] | None = None,
+    ) -> None:
         super().__init__(parent)
         self.setObjectName("generalPage")
+        self._store = store
+        self._autostart = autostart or AutoStartService.unsupported()
+        self._on_keep_running_changed = on_keep_running_changed or (lambda _value: None)
 
         body = QWidget()
         body.setObjectName("settingsContent")
@@ -194,11 +309,93 @@ class GeneralPage(QWidget):
         title.setObjectName("settingsPageTitle")
         layout.addWidget(title)
         layout.addWidget(SettingsSeparator(body))
+
+        system = SettingsCard("System", "", "general", None, body)
+        self._auto_start = QCheckBox("Auto-start AutoHub", system)
+        self._auto_start.setObjectName("settingsCheck")
+        self._auto_start.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._auto_start.clicked.connect(self._on_auto_start_clicked)
+        self._keep_running = QCheckBox("On close, keep the application running", system)
+        self._keep_running.setObjectName("settingsCheck")
+        self._keep_running.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._keep_running.setChecked(store.keep_running_on_close)
+        self._keep_running.clicked.connect(self._on_keep_running_clicked)
+        self._notice = QLabel("", system)
+        self._notice.setObjectName("settingsNotice")
+        self._notice.setWordWrap(True)
+        self._notice.setVisible(False)
+        system.add_widget(self._auto_start)
+        system.add_widget(self._keep_running)
+        system.add_widget(self._notice)
+        layout.addWidget(system)
+
+        content = SettingsCard(
+            "Opening content in AutoHub windows",
+            "Choose where supported content opens.",
+            "appbar",
+            None,
+            body,
+        )
+        self._selector = ContentOpenSelector(store.content_open_mode, content)
+        self._selector.modeChanged.connect(self._on_content_mode_changed)
+        content.add_widget(self._selector)
+        layout.addWidget(content)
         layout.addStretch(1)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(scrollable(body, self))
+        self._reconcile_auto_start()
+
+    def _reconcile_auto_start(self) -> None:
+        """Shows the real Windows state; a stored value that disagrees with the OS is corrected, not trusted."""
+        self._show_notice("")
+        if not self._autostart.is_supported:
+            self._auto_start.setChecked(False)
+            self._auto_start.setEnabled(False)
+            self._store.auto_start = False
+            self._show_notice(UNSUPPORTED_MESSAGE)
+            return
+        try:
+            actual = self._autostart.is_enabled()
+        except AutoStartError as error:
+            self._auto_start.setChecked(False)
+            self._show_notice(str(error))
+            return
+        if self._store.auto_start and not actual:
+            self._show_notice("Auto-start was turned off because the Windows startup entry is missing.")
+        self._store.auto_start = actual
+        self._auto_start.setChecked(actual)
+
+    def _on_auto_start_clicked(self, checked: bool) -> None:
+        try:
+            if checked:
+                self._autostart.enable()
+            else:
+                self._autostart.disable()
+        except AutoStartError as error:
+            self._show_notice(str(error))
+            self._auto_start.setChecked(self._os_state())
+            return
+        self._store.auto_start = checked
+        self._show_notice("")
+
+    def _os_state(self) -> bool:
+        try:
+            return self._autostart.is_enabled()
+        except AutoStartError:
+            return False
+
+    def _on_keep_running_clicked(self, checked: bool) -> None:
+        self._store.keep_running_on_close = checked
+        self._on_keep_running_changed(checked)
+
+    def _on_content_mode_changed(self, mode: object) -> None:
+        self._store.content_open_mode = mode  # type: ignore[assignment]
+
+    def _show_notice(self, text: str) -> None:
+        self._notice.setText(text)
+        self._notice.setVisible(bool(text))
 
 
 class AppearancePage(QWidget):

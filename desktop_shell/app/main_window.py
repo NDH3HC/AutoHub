@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QRectF, Qt
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPaintEvent, QPen, QRegion, QResizeEvent
+from collections.abc import Callable
+
+from PySide6.QtCore import QEvent, QRectF, Qt, Signal
+from PySide6.QtGui import QCloseEvent, QColor, QIcon, QPainter, QPainterPath, QPaintEvent, QPen, QRegion, QResizeEvent
 from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QMainWindow, QVBoxLayout, QWidget
 
+from app.core.content_open import ContentOpenPolicy
+from app.jobs.office_job import shutdown_office_jobs
 from app.models import ModuleDefinition
 from app.modules.registry import ModuleRegistry
 from app.navigation_history import NavigationHistory
@@ -15,10 +19,12 @@ from app.shell.edge_resizer import EdgeResizer
 from app.shell.navigation_panel import NavigationPanel
 from app.shell.shortcut_manager import ShortcutManager
 from app.shell.title_bar import TitleBar
+from app.shell.tray import TrayController
 from app.theme.manager import ThemeManager
 from app.theme.tokens import METRICS
 
 Location = tuple[str, str]
+_OFFICE_SHUTDOWN_TIMEOUT_MS = 3000
 
 
 class WindowBorderOverlay(QWidget):
@@ -82,12 +88,31 @@ class RoundedRootFrame(QFrame):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, registry: ModuleRegistry, parent: QWidget | None = None) -> None:
+    alwaysOnTopChanged = Signal(bool)
+
+    def __init__(
+        self,
+        registry: ModuleRegistry,
+        parent: QWidget | None = None,
+        *,
+        keep_running_on_close: Callable[[], bool] | None = None,
+        tray_icon: QIcon | None = None,
+        on_hidden_to_tray: Callable[[], None] | None = None,
+        content_open_policy: ContentOpenPolicy | None = None,
+    ) -> None:
         super().__init__(parent)
         if not len(registry):
             raise ValueError("Register at least one module before creating the main window.")
         self._registry = registry
+        # Session-only: the pin is not persisted and every launch starts unpinned.
+        self._always_on_top = False
+        self._applying_flags = False
         self._auto_collapse_app_bar = False
+        self._keep_running_on_close = keep_running_on_close or (lambda: False)
+        self._on_hidden_to_tray = on_hidden_to_tray or (lambda: None)
+        self._content_open_policy = content_open_policy or ContentOpenPolicy()
+        self._explicit_exit = False
+        self._tray: TrayController | None = None
         self._navigation_keys: dict[str, str] = {}
         self._current_module_key: str | None = None
         self._history: NavigationHistory[Location] = NavigationHistory()
@@ -99,21 +124,38 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._connect_signals()
         for module in registry.all():
-            self.app_bar.add_module(module)
+            if module.show_in_app_bar:
+                self.app_bar.add_module(module)
         self._edge_resizer = EdgeResizer(self)
         self._shortcuts = ShortcutManager(self)
         self._register_shortcuts()
+        if tray_icon is not None:
+            self._tray = TrayController(tray_icon, self)
+            self._tray.restoreRequested.connect(self.restore_from_tray)
+            self._tray.exitRequested.connect(self.request_exit)
+            self.refresh_tray()
         self.select_module(registry.all()[0].key)
 
     def register_module(self, module: ModuleDefinition) -> None:
         self._registry.register(module)
-        self.app_bar.add_module(module)
+        if module.show_in_app_bar:
+            self.app_bar.add_module(module)
         self._shortcuts.update_app_bar()
 
     def select_module(self, key: str) -> None:
         self._show(key, self._navigation_keys.get(key), record=True)
         if self._auto_collapse_app_bar and self.app_bar.expanded:
             self.toggle_app_bar()
+
+    def open_settings(self) -> None:
+        """Single entry point for Settings. Entering from outside always lands on General; Back returns to the previous page."""
+        if self._current_module_key == "settings":
+            return
+        self._show("settings", None, record=True)
+        settings_page = self.content_area.current_page()
+        open_default = getattr(settings_page, "open_default", None)
+        if callable(open_default):
+            open_default()
 
     def set_auto_collapse_app_bar(self, enabled: bool) -> None:
         self._auto_collapse_app_bar = enabled
@@ -133,6 +175,87 @@ class MainWindow(QMainWindow):
         else:
             self.showMaximized()
 
+    @property
+    def always_on_top(self) -> bool:
+        return self._always_on_top
+
+    def toggle_always_on_top(self) -> None:
+        """Single toggle path for the More menu item and its Ctrl+Shift+T shortcut."""
+        self.set_always_on_top(not self._always_on_top)
+
+    def set_always_on_top(self, enabled: bool) -> None:
+        if enabled == self._always_on_top:
+            return
+        self._always_on_top = enabled
+        self.alwaysOnTopChanged.emit(enabled)
+        if not self.isMinimized():
+            self._apply_always_on_top_flag()
+
+    def _apply_always_on_top_flag(self) -> None:
+        """Qt rebuilds the native handle when window flags change, so geometry and maximized state are restored."""
+        if self._applying_flags or self._has_always_on_top_flag() == self._always_on_top:
+            return
+        self._applying_flags = True
+        try:
+            was_visible = self.isVisible()
+            was_maximized = self.isMaximized()
+            geometry = self.normalGeometry() if was_maximized else self.geometry()
+            flags = self.windowFlags() & ~Qt.WindowType.WindowStaysOnTopHint
+            if self._always_on_top:
+                flags |= Qt.WindowType.WindowStaysOnTopHint
+            self.setWindowFlags(flags)
+            self.setGeometry(geometry)
+            if was_visible:
+                if was_maximized:
+                    self.showMaximized()
+                else:
+                    self.show()
+        finally:
+            self._applying_flags = False
+
+    def _has_always_on_top_flag(self) -> bool:
+        return bool(self.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
+
+    @property
+    def content_open_policy(self) -> ContentOpenPolicy:
+        return self._content_open_policy
+
+    def refresh_tray(self) -> None:
+        """Keeps the one tray icon in step with the keep-running preference; never creates a second icon."""
+        if self._tray is None:
+            return
+        if self._keep_running_active():
+            self._tray.show()
+        else:
+            self._tray.hide()
+
+    def show_tray_notice(self) -> None:
+        if self._tray is not None:
+            self._tray.show_notice()
+
+    def restore_from_tray(self) -> None:
+        """Re-shows the same window; page, module, and history state are untouched."""
+        state = self.windowState()
+        if state & Qt.WindowState.WindowMinimized:
+            self.setWindowState(state & ~Qt.WindowState.WindowMinimized)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def request_exit(self) -> None:
+        """Real shutdown from the tray Exit action; closeEvent sees the flag and never hides to tray."""
+        self._explicit_exit = True
+        # Bounded wait: a blocked Office call must not keep the process alive after the user chose Exit.
+        shutdown_office_jobs(_OFFICE_SHUTDOWN_TIMEOUT_MS)
+        self.close()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
+
+    def _keep_running_active(self) -> bool:
+        # Without a usable tray there is no way back to a hidden window, so the close exits normally.
+        return self._keep_running_on_close() and self._tray is not None and self._tray.is_available()
+
     def toggle_app_bar(self) -> None:
         self.app_bar.set_expanded(not self.app_bar.expanded)
         self.title_bar.set_app_bar_expanded(self.app_bar.expanded)
@@ -142,6 +265,18 @@ class MainWindow(QMainWindow):
         if isinstance(app, QApplication):
             ThemeManager.apply(app, theme_name)
 
+    def closeEvent(self, event: QCloseEvent) -> None:
+        """Single close policy for the window: X hides to tray when enabled; explicit exit and the default close both quit."""
+        if self._explicit_exit or not self._keep_running_active():
+            if self._tray is not None:
+                self._tray.hide()
+            event.accept()
+            return
+        event.ignore()
+        self.refresh_tray()
+        self.hide()
+        self._on_hidden_to_tray()
+
     def changeEvent(self, event: QEvent) -> None:
         super().changeEvent(event)
         if event.type() == QEvent.Type.WindowStateChange and hasattr(self, "title_bar"):
@@ -149,6 +284,9 @@ class MainWindow(QMainWindow):
             self.title_bar.set_maximized(maximized)
             self._root.set_maximized(maximized)
             self._border_overlay.set_radius(self._root.radius)
+            if not self.isMinimized():
+                # Applies a pin that was chosen while minimized.
+                self._apply_always_on_top_flag()
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
@@ -189,9 +327,21 @@ class MainWindow(QMainWindow):
         self.title_bar.minimizeRequested.connect(self.showMinimized)
         self.title_bar.maximizeRequested.connect(self.toggle_maximized)
         self.title_bar.closeRequested.connect(self.close)
+        self.title_bar.settingsRequested.connect(lambda: self.open_settings())
         self.title_bar.searchChanged.connect(self.content_area.set_search_query)
         self.app_bar.moduleSelected.connect(self.select_module)
         self.navigation_panel.navigationSelected.connect(self._on_navigation_selected)
+        # Single state source: MainWindow owns the pin; the More item and title-bar indicator only mirror it.
+        self.alwaysOnTopChanged.connect(self.title_bar.set_pinned)
+        self.title_bar.unpinRequested.connect(lambda: self.set_always_on_top(False))
+        # Menu actions carry their own shortcuts; adding them to the window keeps those shortcuts active while the menu is closed.
+        pin = self.title_bar.pin_action()
+        pin.triggered.connect(self._on_pin_triggered)
+        self.addAction(pin)
+        self.addAction(self.title_bar.settings_action())
+
+    def _on_pin_triggered(self, _checked: bool = False) -> None:
+        self.toggle_always_on_top()
 
     def _on_navigation_selected(self, module_key: str, navigation_key: str) -> None:
         self._show(module_key, navigation_key, record=True)

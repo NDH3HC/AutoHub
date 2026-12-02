@@ -7,7 +7,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
+from collections.abc import Callable
+
+from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
@@ -28,6 +30,7 @@ from app.core.system_matrix.errors import SystemMatrixError
 from app.core.system_matrix.models import SystemMatrixWorkbook
 from app.core.system_matrix.reader import read_system_matrix
 from app.core.system_matrix.variant_view import VariantView, build_variant_view
+from app.jobs.office_job import OfficeJobContext, OfficeJobFailure, OfficeJobRunner
 from app.settings.privacy.credentials import build_excel_password_store
 
 _OPTION_PLACEHOLDER = "-"
@@ -76,29 +79,17 @@ def _saved_passwords() -> tuple[str, ...]:
         return ()
 
 
-class _ReadSignals(QObject):
-    finished = Signal(object)
-    failed = Signal(object)
+def _read_operation(path: Path) -> Callable[[OfficeJobContext], SystemMatrixWorkbook]:
+    """Runs on a pool thread. Returns the parsed System Matrix and converts reader errors to user-safe failures."""
 
-
-class _ReadWorker(QRunnable):
-    """Reads one CR workbook on a pool thread; it returns the parsed System Matrix and never touches widgets."""
-
-    def __init__(self, path: Path) -> None:
-        super().__init__()
-        self.setAutoDelete(False)
-        self._path = path
-        self.signals = _ReadSignals()
-
-    def run(self) -> None:
+    def operation(ctx: OfficeJobContext) -> SystemMatrixWorkbook:
+        ctx.check_cancelled()
         try:
-            workbook = read_system_matrix(self._path, _saved_passwords())
+            return read_system_matrix(path, _saved_passwords())
         except SystemMatrixError as error:
-            self.signals.failed.emit(error)
-        except Exception:  # noqa: BLE001 - every failure must clear the reading state
-            self.signals.failed.emit(SystemMatrixError("The CR workbook could not be read."))
-        else:
-            self.signals.finished.emit(workbook)
+            raise OfficeJobFailure(str(error)) from error
+
+    return operation
 
 
 class SystemMatrixSession(QObject):
@@ -122,7 +113,12 @@ class SystemMatrixPage(QWidget):
         super().__init__(parent)
         self.setObjectName("pageCanvas")
         self._session = session
-        self._worker: _ReadWorker | None = None
+        self._runner = OfficeJobRunner(self)
+        self._runner.started.connect(self._on_read_started)
+        self._runner.stageChanged.connect(self._on_read_stage)
+        self._runner.finished.connect(self._on_read_finished_state)
+        self._runner.succeeded.connect(self._on_read_finished)
+        self._runner.failed.connect(self._on_read_failed)
         self._query = ""
 
         self._status = _label("No CR workbook loaded. Choose a CR workbook to read its System Matrix.", "pageDescription", self)
@@ -186,32 +182,37 @@ class SystemMatrixPage(QWidget):
 
     # --- loading ---------------------------------------------------------------
 
+    @property
+    def is_busy(self) -> bool:
+        return self._runner.is_busy
+
     def _choose_file(self) -> None:
         filename, _ = QFileDialog.getOpenFileName(self, "Select CR workbook", "", "CR workbooks (*.xlsx *.xlsm)")
-        if not filename or self._worker is not None:
+        if not filename or self.is_busy:
             return
-        self._set_reading(True)
-        worker = _ReadWorker(Path(filename))
-        worker.signals.finished.connect(self._on_read_finished)
-        worker.signals.failed.connect(self._on_read_failed)
-        self._worker = worker
-        QThreadPool.globalInstance().start(worker)
+        self._runner.start(
+            _read_operation(Path(filename)),
+            stage="Reading CR workbook...",
+            failure_message="The CR workbook could not be read.",
+        )
 
-    def _set_reading(self, reading: bool) -> None:
-        if reading:
-            self._status.setText("Reading CR workbook...")
-        self._progress.setVisible(reading)
-        self._open.setEnabled(not reading)
+    def _on_read_stage(self, text: str) -> None:
+        self._status.setText(text)
+
+    def _on_read_started(self, stage: str) -> None:
+        self._status.setText(stage)
+        self._progress.setVisible(True)
+        self._open.setEnabled(False)
+
+    def _on_read_finished_state(self) -> None:
+        self._progress.setVisible(False)
+        self._open.setEnabled(True)
 
     def _on_read_finished(self, workbook: SystemMatrixWorkbook) -> None:
-        self._worker = None
-        self._set_reading(False)
         self._status.setText(f"Loaded {workbook.cr_name}")
         self._session.apply(workbook)
 
-    def _on_read_failed(self, error: SystemMatrixError) -> None:
-        self._worker = None
-        self._set_reading(False)
+    def _on_read_failed(self, error: object) -> None:
         self._status.setText(str(error))
 
     # --- table -----------------------------------------------------------------

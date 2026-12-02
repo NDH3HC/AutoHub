@@ -21,10 +21,24 @@ class LazyPrivacyPage(QWidget):
         self._layout.setContentsMargins(0, 0, 0, 0)
 
     def showEvent(self, event: QEvent) -> None:  # noqa: N802
+        self._ensure()
+        super().showEvent(event)
+
+    def prepare_leave(self) -> bool:
+        """Forwarded by Settings before switching sections; a page that was never built has nothing to protect."""
+        hook = getattr(self._page, "prepare_leave", None)
+        return bool(hook()) if callable(hook) else True
+
+    def open_target(self, target: str) -> None:
+        self._ensure()
+        opener = getattr(self._page, "open_target", None)
+        if callable(opener):
+            opener(target)
+
+    def _ensure(self) -> None:
         if self._page is None:
             self._page = self._create()
             self._layout.addWidget(self._page)
-        super().showEvent(event)
 
     def _create(self) -> QWidget:
         try:

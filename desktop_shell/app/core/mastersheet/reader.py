@@ -35,8 +35,7 @@ from app.core.mastersheet.models import (
     WorkbookSummary,
     column_letter,
 )
-
-PLACEHOLDER_TEXTS = frozenset({"yyyy/mm/dd", "yyyymm/dd", "yyyy/mm"})
+from app.core.mastersheet.values import PLACEHOLDER_TEXTS
 
 
 class MasterSheetReadError(Exception):

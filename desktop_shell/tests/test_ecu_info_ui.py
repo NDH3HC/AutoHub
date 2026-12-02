@@ -7,6 +7,7 @@ are skipped. The password is injected directly, so Windows Credential Manager is
 from __future__ import annotations
 
 import os
+import threading
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -328,7 +329,7 @@ def _wait_for_read(qapp, page) -> None:  # noqa: ANN001
     import time
 
     deadline = time.time() + 30
-    while page._worker is not None and time.time() < deadline:
+    while page.is_busy and time.time() < deadline:
         qapp.processEvents()
         time.sleep(0.01)
 
@@ -397,11 +398,14 @@ def test_second_open_is_ignored_while_a_read_is_running(qapp, themed, monkeypatc
     monkeypatch.setattr(pages, "read_ecu_info_sheet", fake_read)
     monkeypatch.setattr(pages, "_saved_passwords", lambda: ())
     page = OverviewPage(EcuInfoSession())
+    hold = threading.Event()
     try:
-        page._worker = object()  # simulate an in-flight read
         monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: (str(SAMPLE_BAD), ""))
+        # A blocked job keeps the runner busy until the test releases it, so the second click is deterministic.
+        page._runner.start(lambda ctx: hold.wait(30), stage="Reading CR workbook...", failure_message="x")
         page._choose_file()
         assert started == []
     finally:
-        page._worker = None
+        hold.set()
+        page._runner.invalidate()
         page.deleteLater()

@@ -5,10 +5,11 @@ UI only. Parsing lives in app.core.kom.loader; this file never reads a presentat
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
+from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
@@ -29,6 +30,7 @@ from PySide6.QtWidgets import (
 from app.core.kom.loader import KoMLoadResult, load_kom
 from app.core.kom.models import SectionStatus, SectionType
 from app.core.pptx.pptx_errors import PptxHandlerError
+from app.jobs.office_job import OfficeJobContext, OfficeJobFailure, OfficeJobRunner
 
 _FILE_FILTER = "KoM presentations (*.pptx *.pptm)"
 _UNRESOLVED = "-"
@@ -211,29 +213,25 @@ def _section_tables(section: SectionType, result: KoMLoadResult) -> list[_Table]
     return []
 
 
-class _ReadSignals(QObject):
-    finished = Signal(object)
-    failed = Signal(str)
+def _read_operation(path: Path) -> Callable[[OfficeJobContext], KoMLoadResult]:
+    """Runs the whole KoM load on a pool thread. Stage text is forwarded to the UI through the runner."""
 
-
-class _ReadWorker(QRunnable):
-    """Runs the whole KoM load on a pool thread. It never touches widgets."""
-
-    def __init__(self, path: Path) -> None:
-        super().__init__()
-        self.setAutoDelete(False)
-        self._path = path
-        self.signals = _ReadSignals()
-
-    def run(self) -> None:
+    def operation(ctx: OfficeJobContext) -> KoMLoadResult:
+        ctx.check_cancelled()
         try:
-            result = load_kom(self._path)
-        except PptxHandlerError:
-            self.signals.failed.emit("This KoM presentation could not be opened.")
-        except Exception:  # noqa: BLE001 - every failure must clear the reading state
-            self.signals.failed.emit("This KoM presentation could not be read.")
-        else:
-            self.signals.finished.emit(result)
+            return load_kom(path, progress=_stage_reporter(ctx))
+        except PptxHandlerError as error:
+            raise OfficeJobFailure("This KoM presentation could not be opened.") from error
+
+    return operation
+
+
+def _stage_reporter(ctx: OfficeJobContext) -> Callable[[str], None]:
+    def report(stage: str) -> None:
+        ctx.check_cancelled()
+        ctx.stage(stage)
+
+    return report
 
 
 class KoMInfoSession(QObject):
@@ -335,7 +333,12 @@ class KoMInfoPage(QWidget):
         super().__init__(parent)
         self.setObjectName("pageCanvas")
         self._session = session
-        self._worker: _ReadWorker | None = None
+        self._runner = OfficeJobRunner(self)
+        self._runner.started.connect(self._on_read_started)
+        self._runner.stageChanged.connect(self._on_read_stage)
+        self._runner.finished.connect(self._on_read_finished_state)
+        self._runner.succeeded.connect(self._on_read_finished)
+        self._runner.failed.connect(self._on_read_failed)
 
         self._status = _label("No KoM presentation loaded. Open a KoM .pptx file.", "pageDescription", self)
         self._source = _label("", "cardDescription", self)
@@ -392,34 +395,39 @@ class KoMInfoPage(QWidget):
 
     # --- loading ----------------------------------------------------------------
 
+    @property
+    def is_busy(self) -> bool:
+        return self._runner.is_busy
+
     def _choose_file(self) -> None:
         filename, _ = QFileDialog.getOpenFileName(self, "Select KoM presentation", "", _FILE_FILTER)
-        if not filename or self._worker is not None:
+        if not filename or self.is_busy:
             return
-        self._set_reading(True, "Reading KoM presentation...")
-        worker = _ReadWorker(Path(filename))
-        worker.signals.finished.connect(self._on_read_finished)
-        worker.signals.failed.connect(self._on_read_failed)
-        self._worker = worker
-        QThreadPool.globalInstance().start(worker)
+        self._runner.start(
+            _read_operation(Path(filename)),
+            stage="Reading KoM presentation...",
+            failure_message="This KoM presentation could not be read.",
+        )
 
-    def _set_reading(self, reading: bool, message: str = "") -> None:
-        if reading:
-            self._status.setText(message)
-        self._progress.setVisible(reading)
-        self._open.setEnabled(not reading)
+    def _on_read_stage(self, text: str) -> None:
+        self._status.setText(text)
+
+    def _on_read_started(self, stage: str) -> None:
+        self._status.setText(stage)
+        self._progress.setVisible(True)
+        self._open.setEnabled(False)
+
+    def _on_read_finished_state(self) -> None:
+        self._progress.setVisible(False)
+        self._open.setEnabled(True)
 
     def _on_read_finished(self, result: KoMLoadResult) -> None:
-        self._worker = None
-        self._set_reading(False)
         self._status.setText(f"Loaded {result.source_name}")
         self._session.apply(result)
 
-    def _on_read_failed(self, message: str) -> None:
+    def _on_read_failed(self, message: object) -> None:
         # The previously loaded valid document stays in the session and on screen.
-        self._worker = None
-        self._set_reading(False)
-        self._status.setText(message)
+        self._status.setText(str(message))
 
     # --- refresh ----------------------------------------------------------------
 

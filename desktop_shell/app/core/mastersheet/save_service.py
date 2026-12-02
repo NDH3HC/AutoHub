@@ -10,13 +10,14 @@ writes the source. After a successful Save As the session follows the new file.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from app.core.mastersheet.document import MasterSheetDocument
 from app.core.mastersheet.output_verifier import OutputVerificationError, verify_candidate
 from app.core.mastersheet.package_writer import PackageWriteError, build_patched_package
-from app.core.mastersheet.reader import read_master_sheet
+from app.core.mastersheet.reader import MasterSheetReadError, WorkbookSnapshot, read_master_sheet
 from app.core.mastersheet.source_guard import (
     SourceFingerprint,
     fingerprint_bytes,
@@ -24,7 +25,7 @@ from app.core.mastersheet.source_guard import (
     is_unchanged,
     path_key,
 )
-from app.core.office.office_errors import OfficeFileLocked, OfficeSaveError
+from app.core.office.office_errors import OfficeFileLocked, OfficeOperationCancelled, OfficeSaveError
 from app.core.office.office_safety import (
     create_backup,
     remove_quietly,
@@ -42,6 +43,7 @@ ERR_DESTINATION_INVALID = "DESTINATION_INVALID"
 ERR_FILE_LOCKED = "FILE_LOCKED"
 ERR_SAVE_FAILED = "SAVE_FAILED"
 ERR_OPEN_CHANGED = "OPEN_CHANGED_DURING_READ"
+ERR_UNREADABLE_WORKBOOK = "UNREADABLE_WORKBOOK"
 
 SOURCE_CHANGED_REASON = (
     "The file changed on disk after it was opened. Your changes were not saved. "
@@ -74,6 +76,7 @@ class SaveResult:
     destination: Path | None = None
     backup: Path | None = None
     saved_cells: int = 0
+    cleanup_warning: str = ""
 
 
 def open_session(path: Path) -> MasterSheetSession:
@@ -84,7 +87,10 @@ def open_session(path: Path) -> MasterSheetSession:
         data = target.read_bytes()
     except OSError as error:
         raise SessionOpenError("UNREADABLE_FILE", "The workbook could not be read.") from error
-    snapshot = read_master_sheet(target)
+    try:
+        snapshot = read_master_sheet(target)
+    except MasterSheetReadError as error:
+        raise SessionOpenError(ERR_UNREADABLE_WORKBOOK, str(error)) from error
     baseline = fingerprint_bytes(target, data, stat.st_mtime_ns)
     try:
         current = fingerprint_file(target)
@@ -121,16 +127,86 @@ def _candidate(session: MasterSheetSession, destination: Path) -> Path:
     return temp
 
 
-def _adopt(session: MasterSheetSession, path: Path) -> None:
-    """Re-read the file now on disk, make it the session's baseline and mark the document saved."""
+@dataclass(frozen=True, slots=True)
+class _Adopted:
+    """The file just written, re-read off the live session. Applied to the session only on the UI side."""
+
+    path: Path
+    package: bytes
+    baseline: SourceFingerprint
+    snapshot: WorkbookSnapshot
+
+
+def _noop(*_args: object) -> None:
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class SaveHooks:
+    """Cooperative hooks for a background save. `checkpoint` may raise to cancel before the backup is created."""
+
+    checkpoint: Callable[[], None] = _noop
+    stage: Callable[[str], None] = _noop
+
+
+@dataclass(frozen=True, slots=True)
+class SaveOutcome:
+    """Result of one save transaction plus the file state to adopt. `adopted` is set only after a verified write."""
+
+    result: SaveResult
+    adopted: _Adopted | None = None
+
+
+def snapshot_session(session: MasterSheetSession) -> MasterSheetSession:
+    """Copy the document state a worker may read. Later edits to the live session never reach the copy."""
+    document = session.document
+    frozen = MasterSheetDocument(
+        source_path=document.source_path,
+        model=document.model,
+        snapshot=document.snapshot,
+        cells={address: replace(state) for address, state in document.cells.items()},
+        warnings=document.warnings,
+    )
+    return MasterSheetSession(path=session.path, document=frozen, package=session.package, baseline=session.baseline)
+
+
+def _read_adopted(path: Path) -> _Adopted:
     snapshot = read_master_sheet(path)
     stat = path.stat()
     package = path.read_bytes()
-    session.path = path
-    session.package = package
-    session.baseline = fingerprint_bytes(path, package, stat.st_mtime_ns)
-    session.document.source_path = path
-    session.document.mark_saved(snapshot)
+    return _Adopted(path, package, fingerprint_bytes(path, package, stat.st_mtime_ns), snapshot)
+
+
+def _layout_matches(document: MasterSheetDocument, snapshot: WorkbookSnapshot) -> bool:
+    fresh_editable = {(cell.row, cell.column) for row in snapshot.model.rows for cell in row.cells if cell.editable}
+    return fresh_editable == set(document.cells)
+
+
+def apply_adopted(session: MasterSheetSession, adopted: _Adopted) -> None:
+    """Make the verified file the session's baseline and mark the document saved. UI thread only."""
+    session.path = adopted.path
+    session.package = adopted.package
+    session.baseline = adopted.baseline
+    session.document.source_path = adopted.path
+    session.document.mark_saved(adopted.snapshot)
+
+
+def _delete_backup_file(path: Path) -> None:
+    """Remove one backup file. Kept separate so tests can simulate a cleanup failure."""
+    path.unlink()
+
+
+def _cleanup_backup(backup: Path | None) -> str:
+    """Delete the backup this Save created, never any other file. Returns a warning if it cannot be removed."""
+    if backup is None:
+        return ""
+    try:
+        _delete_backup_file(backup)
+    except FileNotFoundError:
+        return ""
+    except OSError:
+        return f"The temporary backup could not be removed and was kept at {backup}."
+    return ""
 
 
 class _PostWriteError(Exception):
@@ -140,10 +216,10 @@ class _PostWriteError(Exception):
         self.backup = backup
 
 
-def _adopt_after_write(session: MasterSheetSession, path: Path, backup: Path | None) -> None:
-    """Adopt the written file. A failure here means the file already changed, so it is reported as such."""
+def _read_after_write(path: Path, backup: Path | None) -> _Adopted:
+    """Re-read the written file. A failure here means the file already changed, so it is reported as such."""
     try:
-        _adopt(session, path)
+        return _read_adopted(path)
     except Exception as error:
         raise _PostWriteError(path, backup) from error
 
@@ -165,40 +241,67 @@ def _map_error(error: Exception, destination: Path) -> SaveResult:
     return _fail(ERR_SAVE_FAILED, "The file could not be saved; the original was kept.", destination)
 
 
-def save(session: MasterSheetSession) -> SaveResult:
-    """Write the open document back to its source file, guarded by the fingerprint taken at open."""
+def _checkpoint(hooks: SaveHooks, stage: str) -> None:
+    hooks.stage(stage)
+    hooks.checkpoint()
+
+
+def _transact_save(session: MasterSheetSession, hooks: SaveHooks) -> SaveOutcome:
+    """Save transaction on a snapshot. Touches only files; the live session is adopted later on the UI side."""
     source = session.path
     if not session.document.is_dirty:
-        return _fail(ERR_NOTHING_TO_SAVE, "There are no changes to save.", source)
+        return SaveOutcome(_fail(ERR_NOTHING_TO_SAVE, "There are no changes to save.", source))
     saved_cells = len(session.document.dirty_cells)
+    adopted: _Adopted | None = None
+    backup: Path | None = None
     try:
         with write_lock(source):
+            _checkpoint(hooks, "Verifying MasterSheet...")
             if not _source_unchanged(session):
-                return _fail(ERR_SOURCE_CHANGED, SOURCE_CHANGED_REASON, source)
+                return SaveOutcome(_fail(ERR_SOURCE_CHANGED, SOURCE_CHANGED_REASON, source))
             temp = _candidate(session, source)
-            backup: Path | None = None
             try:
                 if not _source_unchanged(session):
-                    return _fail(ERR_SOURCE_CHANGED, SOURCE_CHANGED_REASON, source)
+                    return SaveOutcome(_fail(ERR_SOURCE_CHANGED, SOURCE_CHANGED_REASON, source))
+                # Cancel is honoured only before the backup; once the replace starts the save runs to completion.
+                _checkpoint(hooks, "Writing MasterSheet...")
                 backup = create_backup(source)
                 if not _source_unchanged(session):
-                    return _fail(ERR_SOURCE_CHANGED, SOURCE_CHANGED_REASON, source)
+                    return SaveOutcome(_fail(ERR_SOURCE_CHANGED, SOURCE_CHANGED_REASON, source))
                 replace_atomically(temp, source)
             finally:
                 remove_quietly(temp)
-            _adopt_after_write(session, source, backup)
+            hooks.stage("Verifying saved workbook...")
+            adopted = _read_after_write(source, backup)
+    except OfficeOperationCancelled:
+        return SaveOutcome(_fail("CANCELLED", "The save was cancelled. The original file was kept.", source))
     except Exception as error:  # noqa: BLE001 - every failure maps to a typed, user-safe result
-        return _map_error(error, source)
-    return SaveResult(ok=True, destination=source, backup=backup, saved_cells=saved_cells)
+        return SaveOutcome(_map_error(error, source))
+    cleanup_warning = _cleanup_backup(backup)
+    return SaveOutcome(
+        SaveResult(
+            ok=True,
+            destination=source,
+            backup=backup if cleanup_warning else None,
+            saved_cells=saved_cells,
+            cleanup_warning=cleanup_warning,
+        ),
+        adopted,
+    )
 
 
-def save_as(session: MasterSheetSession, destination: Path, *, allow_overwrite: bool = False) -> SaveResult:
-    """Write a new copy built from the in-memory original. Never touches the source. Ignores source changes."""
+def _transact_save_as(
+    session: MasterSheetSession,
+    destination: Path,
+    *,
+    allow_overwrite: bool,
+    hooks: SaveHooks,
+) -> SaveOutcome:
     target = Path(destination)
     if path_key(target) == session.baseline.path:
-        return _fail(ERR_SAME_AS_SOURCE, "Use Save to write the open file.", target)
+        return SaveOutcome(_fail(ERR_SAME_AS_SOURCE, "Use Save to write the open file.", target))
     if target.is_dir():
-        return _fail(ERR_DESTINATION_INVALID, "The destination is a folder.", target)
+        return SaveOutcome(_fail(ERR_DESTINATION_INVALID, "The destination is a folder.", target))
     try:
         validate_destination(
             target,
@@ -207,19 +310,68 @@ def save_as(session: MasterSheetSession, destination: Path, *, allow_overwrite: 
         )
     except OfficeSaveError as error:
         code = ERR_DESTINATION_EXISTS if target.exists() else ERR_DESTINATION_INVALID
-        return _fail(code, str(error), target)
+        return SaveOutcome(_fail(code, str(error), target))
     saved_cells = len(session.document.dirty_cells)
+    adopted: _Adopted | None = None
+    backup: Path | None = None
     try:
         with write_lock(target):
+            _checkpoint(hooks, "Verifying MasterSheet...")
             temp = _candidate(session, target)
-            backup: Path | None = None
             try:
+                _checkpoint(hooks, "Writing MasterSheet...")
                 if target.exists():
                     backup = create_backup(target)
                 replace_atomically(temp, target)
             finally:
                 remove_quietly(temp)
-            _adopt_after_write(session, target, backup)
+            hooks.stage("Verifying saved workbook...")
+            adopted = _read_after_write(target, backup)
+    except OfficeOperationCancelled:
+        return SaveOutcome(_fail("CANCELLED", "The save was cancelled. The original file was kept.", target))
     except Exception as error:  # noqa: BLE001 - every failure maps to a typed, user-safe result
-        return _map_error(error, target)
-    return SaveResult(ok=True, destination=target, backup=backup, saved_cells=saved_cells)
+        return SaveOutcome(_map_error(error, target))
+    cleanup_warning = _cleanup_backup(backup)
+    return SaveOutcome(
+        SaveResult(
+            ok=True,
+            destination=target,
+            backup=backup if cleanup_warning else None,
+            saved_cells=saved_cells,
+            cleanup_warning=cleanup_warning,
+        ),
+        adopted,
+    )
+
+
+def run_save(snapshot: MasterSheetSession, hooks: SaveHooks = SaveHooks()) -> SaveOutcome:
+    """Worker entry point for Save. Pass a `snapshot_session` copy; the live session is never mutated here."""
+    return _transact_save(snapshot, hooks)
+
+
+def run_save_as(
+    snapshot: MasterSheetSession,
+    destination: Path,
+    *,
+    allow_overwrite: bool = False,
+    hooks: SaveHooks = SaveHooks(),
+) -> SaveOutcome:
+    """Worker entry point for Save As. Pass a `snapshot_session` copy; the live session is never mutated here."""
+    return _transact_save_as(snapshot, destination, allow_overwrite=allow_overwrite, hooks=hooks)
+
+
+def commit(session: MasterSheetSession, outcome: SaveOutcome) -> SaveResult:
+    """Apply a worker's outcome to the live session. Call on the UI thread only."""
+    if outcome.adopted is not None:
+        apply_adopted(session, outcome.adopted)
+    return outcome.result
+
+
+def save(session: MasterSheetSession) -> SaveResult:
+    """Write the open document back to its source file, guarded by the fingerprint taken at open."""
+    return commit(session, _transact_save(session, SaveHooks()))
+
+
+def save_as(session: MasterSheetSession, destination: Path, *, allow_overwrite: bool = False) -> SaveResult:
+    """Write a new copy built from the in-memory original. Never touches the source. Ignores source changes."""
+    return commit(session, _transact_save_as(session, destination, allow_overwrite=allow_overwrite, hooks=SaveHooks()))

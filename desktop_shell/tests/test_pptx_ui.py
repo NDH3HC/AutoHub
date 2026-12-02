@@ -310,7 +310,9 @@ def test_powerpoint_password_rows_have_all_controls(qapp, stores) -> None:
     powerpoint.add_excel_password("second-secret")
     dialog = ExcelPasswordManager(powerpoint, text=POWERPOINT_CARD_TEXT.manager)
     dialog.show()
-    assert dialog.windowTitle() == "PowerPoint presentation passwords"
+    assert dialog._text.title == "PowerPoint presentation passwords"
+    title = dialog.findChild(QLabel, "passwordDialogTitle")
+    assert title is not None and title.text() == "PowerPoint presentation passwords"
     assert len(dialog._rows) == 2
     row = dialog._rows[0]
     names = {button.objectName() for button in row.findChildren(QPushButton) if button.objectName()}

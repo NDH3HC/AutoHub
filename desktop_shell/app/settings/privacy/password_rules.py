@@ -9,8 +9,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-EMPTY_MESSAGE = "Password cannot be empty."
-DUPLICATE_MESSAGE = "This password already exists."
+def empty_message(position: int) -> str:
+    """`position` is 1-based, matching the row number shown in the editor."""
+    return f"Password {position} cannot be empty."
+
+
+def duplicate_message(position: int, first: int) -> str:
+    return f"Password {position} matches Password {first}."
 
 
 @dataclass(frozen=True, slots=True)
@@ -22,15 +27,15 @@ class RowError:
 def validate_draft(passwords: Sequence[str]) -> tuple[RowError, ...]:
     """Return one error per offending row, in row order. Empty input is valid (no passwords configured)."""
     errors: list[RowError] = []
-    seen: set[str] = set()
+    first_seen: dict[str, int] = {}
     for index, password in enumerate(passwords):
         if password == "":
-            errors.append(RowError(index, EMPTY_MESSAGE))
+            errors.append(RowError(index, empty_message(index + 1)))
             continue
-        if password in seen:
-            errors.append(RowError(index, DUPLICATE_MESSAGE))
+        if password in first_seen:
+            errors.append(RowError(index, duplicate_message(index + 1, first_seen[password] + 1)))
             continue
-        seen.add(password)
+        first_seen[password] = index
     return tuple(errors)
 
 

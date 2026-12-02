@@ -15,7 +15,7 @@ pytest.importorskip("PySide6")
 
 from PySide6.QtCore import QCoreApplication, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog, QLabel, QLineEdit, QMessageBox
+from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QMessageBox
 
 from app.core.security.credential_store import ExcelPasswordCredentialStore
 from app.settings.privacy import excel_password_manager as manager_module
@@ -100,7 +100,7 @@ def test_reopening_manager_returns_all_fields_to_masked(store, qapp) -> None:
     store.add_excel_password("first-value")
     dialog = ExcelPasswordManager(store)
     _rows(dialog)[0]._reveal.setChecked(True)
-    dialog.reject()
+    dialog.cancel()
     dialog.deleteLater()
     reopened = ExcelPasswordManager(store)
     try:
@@ -193,7 +193,7 @@ def test_duplicate_password_blocks_save_and_stays_open(store, qapp) -> None:
         dialog._on_save()
         assert dialog.saved is False
         message = dialog._rows[-1]._error.text()
-        assert "already exists" in message
+        assert "matches" in message
         assert "first-value" not in message
         assert len(store.list_excel_passwords()) == 1
     finally:
@@ -233,58 +233,92 @@ def test_cancel_discards_edits_and_leaves_store_unchanged(store, qapp) -> None:
     dialog._add_row()
     dialog._rows[-1].edit.setText("discarded-value")
     dialog._rows[0].edit.setText("edited-value")
-    dialog.reject()
+    dialog.cancel()
     dialog.deleteLater()
     assert store.list_excel_passwords() == before
     assert store.read_excel_password(before[0]) == "kept-value"
 
 
-def test_escape_key_cancels_manager_without_saving(store, qapp) -> None:
+def test_escape_on_dirty_editor_shows_prompt_and_does_not_save_or_leave(store, qapp) -> None:
     store.add_excel_password("kept-value")
     dialog = ExcelPasswordManager(store)
     dialog.show()
+    left: list[bool] = []
+    dialog.leaveRequested.connect(lambda: left.append(True))
     dialog._add_row()
     dialog._rows[-1].edit.setText("escape-value")
     qapp.processEvents()
     QTest.keyClick(dialog._rows[0].edit, Qt.Key.Key_Escape)
     qapp.processEvents()
-    assert dialog.isVisible() is False
-    assert dialog.result() == QDialog.DialogCode.Rejected
+    assert left == []
     assert dialog.saved is False
+    assert not dialog._unsaved_bar.isHidden()
     assert len(store.list_excel_passwords()) == 1
+    dialog.deleteLater()
+
+
+def test_escape_on_clean_editor_leaves_without_saving(store, qapp) -> None:
+    store.add_excel_password("kept-value")
+    dialog = ExcelPasswordManager(store)
+    dialog.show()
+    left: list[bool] = []
+    dialog.leaveRequested.connect(lambda: left.append(True))
+    qapp.processEvents()
+    QTest.keyClick(dialog._rows[0].edit, Qt.Key.Key_Escape)
+    qapp.processEvents()
+    assert left == [True]
+    assert dialog.saved is False
     dialog.deleteLater()
 
 
 # --- removal confirmation ----------------------------------------------------
 
-def test_declining_removal_keeps_saved_password(store, qapp, monkeypatch) -> None:
+def test_declining_removal_keeps_saved_password(store, qapp) -> None:
     store.add_excel_password("confirm-value")
     dialog = ExcelPasswordManager(store)
-    asked: list[str] = []
-
-    def decline(*args, **kwargs):  # noqa: ANN002, ANN003
-        asked.append(args[2])
-        return QMessageBox.StandardButton.No
-
-    monkeypatch.setattr(QMessageBox, "question", decline)
+    dialog.show()
     try:
         dialog._remove(_rows(dialog)[0])
-        assert asked == ["Remove this saved Excel workbook password?"]
-        assert "confirm-value" not in asked[0]
+        qapp.processEvents()
+        assert dialog._remove_bar.isVisible() is True
+        assert dialog._remove_text.text() == "Remove this saved Excel workbook password?"
+        assert "confirm-value" not in dialog._remove_text.text()
+        dialog._remove_keep.click()
+        qapp.processEvents()
+        assert dialog._remove_bar.isVisible() is False
+        assert len(_rows(dialog)) == 1
         dialog._on_save()
         assert len(store.list_excel_passwords()) == 1
     finally:
         dialog.deleteLater()
 
 
-def test_confirmed_removal_deletes_password_on_save(store, qapp, monkeypatch) -> None:
+def test_confirmed_removal_deletes_password_on_save(store, qapp) -> None:
     store.add_excel_password("delete-value")
     dialog = ExcelPasswordManager(store)
-    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
     try:
         dialog._remove(_rows(dialog)[0])
+        dialog._remove_confirm.click()
         dialog._on_save()
         assert store.list_excel_passwords() == []
+    finally:
+        dialog.deleteLater()
+
+
+def test_removal_confirmation_never_opens_a_message_box(store, qapp, monkeypatch) -> None:
+    def fail(*args, **kwargs):  # noqa: ANN002, ANN003
+        raise AssertionError("QMessageBox must not be used for removal")
+
+    monkeypatch.setattr(QMessageBox, "question", fail)
+    monkeypatch.setattr(QMessageBox, "exec", fail)
+    store.add_excel_password("no-popup-value")
+    dialog = ExcelPasswordManager(store)
+    try:
+        dialog._remove(_rows(dialog)[0])
+        dialog._remove_keep.click()
+        dialog._remove(_rows(dialog)[0])
+        dialog._remove_confirm.click()
+        assert len(_rows(dialog)) == 0
     finally:
         dialog.deleteLater()
 
@@ -358,25 +392,21 @@ def test_delete_in_password_field_edits_text_and_keeps_row(store, qapp) -> None:
         dialog.deleteLater()
 
 
-def test_delete_on_row_action_removes_saved_row_after_confirmation(store, qapp, monkeypatch) -> None:
+def test_delete_on_row_action_removes_saved_row_after_confirmation(store, qapp) -> None:
     store.add_excel_password("keep-value")
     store.add_excel_password("drop-value")
     dialog = ExcelPasswordManager(store)
     dialog.show()
-    asked: list[str] = []
-
-    def confirm(*args, **kwargs):  # noqa: ANN002, ANN003
-        asked.append(args[2])
-        return QMessageBox.StandardButton.Yes
-
-    monkeypatch.setattr(QMessageBox, "question", confirm)
     try:
         action = _rows(dialog)[1]._remove
         action.setFocus()
         qapp.processEvents()
         QTest.keyClick(action, Qt.Key.Key_Delete)
         qapp.processEvents()
-        assert len(asked) == 1
+        assert dialog._remove_bar.isVisible() is True
+        assert len(_rows(dialog)) == 2
+        dialog._remove_confirm.click()
+        qapp.processEvents()
         assert len(_rows(dialog)) == 1
     finally:
         dialog.deleteLater()

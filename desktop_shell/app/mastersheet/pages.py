@@ -6,7 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QFileDialog,
@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.core.mastersheet import save_service as S
+from app.jobs.office_job import OfficeJobContext, OfficeJobFailure, OfficeJobRunner
 from app.mastersheet.view_model import MasterSheetViewModel, RowView
 
 _OPEN_FILTER = "MasterSheet workbook (*.xlsx)"
@@ -41,30 +42,29 @@ def _label(text: str, name: str, parent: QWidget | None = None) -> QLabel:
     return label
 
 
-class _Signals(QObject):
-    finished = Signal(object)
-    failed = Signal(str)
+def _save_hooks(ctx: OfficeJobContext) -> S.SaveHooks:
+    return S.SaveHooks(checkpoint=ctx.check_cancelled, stage=ctx.stage)
 
 
-class _Worker(QRunnable):
-    """Runs one file job on a pool thread. It never touches widgets."""
-
-    def __init__(self, job: Callable[[], Any], failure: str) -> None:
-        super().__init__()
-        self.setAutoDelete(False)
-        self._job = job
-        self._failure = failure
-        self.signals = _Signals()
-
-    def run(self) -> None:
+def _open_operation(path: Path) -> Callable[[OfficeJobContext], S.MasterSheetSession]:
+    def operation(ctx: OfficeJobContext) -> S.MasterSheetSession:
+        ctx.check_cancelled()
         try:
-            result = self._job()
+            return S.open_session(path)
         except S.SessionOpenError as error:
-            self.signals.failed.emit(error.reason)
-        except Exception:  # noqa: BLE001 - every failure must clear the busy state
-            self.signals.failed.emit(self._failure)
-        else:
-            self.signals.finished.emit(result)
+            raise OfficeJobFailure(error.reason) from error
+
+    return operation
+
+
+def _save_operation(snapshot: S.MasterSheetSession) -> Callable[[OfficeJobContext], S.SaveOutcome]:
+    return lambda ctx: S.run_save(snapshot, _save_hooks(ctx))
+
+
+def _save_as_operation(
+    snapshot: S.MasterSheetSession, path: Path, allow_overwrite: bool
+) -> Callable[[OfficeJobContext], S.SaveOutcome]:
+    return lambda ctx: S.run_save_as(snapshot, path, allow_overwrite=allow_overwrite, hooks=_save_hooks(ctx))
 
 
 class MasterSheetPage(QWidget):
@@ -77,7 +77,16 @@ class MasterSheetPage(QWidget):
         self.setObjectName("pageCanvas")
         self._vm = view_model
         self._busy = False
-        self._worker: _Worker | None = None
+        self._saving = False
+        self._generation = 0
+        self._pending: tuple[int, Callable[[Any], None]] | None = None
+        self._runner = OfficeJobRunner(self)
+        self._runner.started.connect(self._on_job_started)
+        self._runner.stageChanged.connect(self._on_stage)
+        self._runner.finished.connect(self._on_job_finished)
+        self._runner.succeeded.connect(self._on_job_succeeded)
+        self._runner.failed.connect(self._on_job_failed)
+        self._runner.cancelled.connect(self._on_job_cancelled)
         self._updating = False
         self._row_numbers: list[int] = []
 
@@ -197,10 +206,13 @@ class MasterSheetPage(QWidget):
 
         Save starts a background save and returns False, so the user confirms again after it finishes.
         """
+        if self._saving:
+            return False
         if not self._vm.has_unsaved_changes:
             return True
         choice = self._ask_unsaved()
         if choice == "discard":
+            self._generation += 1
             self._vm.discard_changes()
             self._render()
             return True
@@ -226,25 +238,44 @@ class MasterSheetPage(QWidget):
 
     # --- background work ---------------------------------------------------------------
 
-    def _run(self, job: Callable[[], Any], failure: str, message: str, on_done: Callable[[Any], None]) -> None:
+    def _run(
+        self,
+        operation: Callable[[OfficeJobContext], Any],
+        *,
+        stage: str,
+        failure: str,
+        on_done: Callable[[Any], None],
+        saving: bool = False,
+    ) -> None:
         if self._busy:
             return
-        self._set_busy(True, message)
-        worker = _Worker(job, failure)
-        worker.signals.finished.connect(lambda result: self._finish(on_done, result))
-        worker.signals.failed.connect(self._fail)
-        self._worker = worker
-        QThreadPool.globalInstance().start(worker)
+        # Recorded before start so a job that finishes at once still finds its callback.
+        self._pending = (self._generation, on_done)
+        self._saving = saving
+        self._runner.start(operation, stage=stage, failure_message=failure)
 
-    def _finish(self, on_done: Callable[[Any], None], result: Any) -> None:
-        self._worker = None
-        self._set_busy(False)
-        on_done(result)
+    def _on_job_started(self, stage: str) -> None:
+        self._set_busy(True, stage)
 
-    def _fail(self, message: str) -> None:
-        self._worker = None
+    def _on_stage(self, text: str) -> None:
+        self._status.setText(text)
+
+    def _on_job_finished(self) -> None:
+        self._saving = False
         self._set_busy(False)
-        self._status.setText(message)
+
+    def _on_job_succeeded(self, result: Any) -> None:
+        pending, self._pending = self._pending, None
+        if pending is not None and pending[0] == self._generation:
+            pending[1](result)
+
+    def _on_job_failed(self, error: object) -> None:
+        self._pending = None
+        self._status.setText(str(error))
+
+    def _on_job_cancelled(self) -> None:
+        self._pending = None
+        self._status.setText("Cancelled. The MasterSheet on screen is unchanged.")
 
     def _set_busy(self, busy: bool, message: str = "") -> None:
         self._busy = busy
@@ -274,19 +305,20 @@ class MasterSheetPage(QWidget):
         return answer == QMessageBox.StandardButton.Yes
 
     def _choose_file(self) -> None:
-        if not self.confirm_leave():
+        if self._busy or not self.confirm_leave():
             return
         path = self._pick_open_path()
         if path is None:
             return
         self._run(
-            lambda: S.open_session(path),
-            "This MasterSheet could not be read.",
-            "Reading MasterSheet...",
-            self._on_opened,
+            _open_operation(path),
+            stage="Reading MasterSheet...",
+            failure="This MasterSheet could not be read.",
+            on_done=self._on_opened,
         )
 
     def _on_opened(self, session: S.MasterSheetSession) -> None:
+        self._generation += 1
         self._vm.attach(session)
         self._status.setText(f"Loaded {session.path.name}")
         self._render()
@@ -295,22 +327,27 @@ class MasterSheetPage(QWidget):
     # --- save ---------------------------------------------------------------------------
 
     def _save_clicked(self) -> None:
-        if not self._vm.is_loaded or not self._vm.has_unsaved_changes or self._vm.has_invalid:
+        if self._busy or not self._vm.is_loaded or not self._vm.has_unsaved_changes or self._vm.has_invalid:
             return
         session = self._vm.session
+        if session is None:
+            return
         self._run(
-            lambda: S.save(session),
-            "The file could not be saved.",
-            "Saving MasterSheet...",
-            self._on_save_finished,
+            _save_operation(S.snapshot_session(session)),
+            stage="Saving MasterSheet...",
+            failure="The file could not be saved.",
+            on_done=lambda outcome: self._on_save_finished(session, outcome),
+            saving=True,
         )
 
-    def _on_save_finished(self, result: S.SaveResult) -> None:
-        self._report_save(result)
+    def _on_save_finished(self, session: S.MasterSheetSession, outcome: S.SaveOutcome) -> None:
+        if self._vm.session is not session:
+            return
+        self._report_save(S.commit(session, outcome))
         self._render()
 
     def _save_as_clicked(self) -> None:
-        if not self._vm.is_loaded or self._busy:
+        if self._busy or not self._vm.is_loaded:
             return
         path = self._pick_save_path()
         if path is None:
@@ -319,14 +356,20 @@ class MasterSheetPage(QWidget):
 
     def _start_save_as(self, path: Path, *, allow_overwrite: bool) -> None:
         session = self._vm.session
+        if session is None:
+            return
         self._run(
-            lambda: S.save_as(session, path, allow_overwrite=allow_overwrite),
-            "The file could not be saved.",
-            "Saving MasterSheet...",
-            lambda result: self._on_save_as_finished(path, result),
+            _save_as_operation(S.snapshot_session(session), path, allow_overwrite),
+            stage="Saving MasterSheet...",
+            failure="The file could not be saved.",
+            on_done=lambda outcome: self._on_save_as_finished(session, path, outcome),
+            saving=True,
         )
 
-    def _on_save_as_finished(self, path: Path, result: S.SaveResult) -> None:
+    def _on_save_as_finished(self, session: S.MasterSheetSession, path: Path, outcome: S.SaveOutcome) -> None:
+        if self._vm.session is not session:
+            return
+        result = S.commit(session, outcome)
         if not result.ok and result.code == S.ERR_DESTINATION_EXISTS:
             if self._ask_overwrite(path):
                 self._start_save_as(path, allow_overwrite=True)
@@ -337,7 +380,8 @@ class MasterSheetPage(QWidget):
     def _report_save(self, result: S.SaveResult) -> None:
         if result.ok:
             name = result.destination.name if result.destination else self._vm.source_name
-            self._status.setText(f"Saved {result.saved_cells} cell(s) to {name}.")
+            message = f"Saved {result.saved_cells} cell(s) to {name}."
+            self._status.setText(f"{message} {result.cleanup_warning}".strip())
         else:
             self._status.setText(result.reason)
         self.changed.emit()

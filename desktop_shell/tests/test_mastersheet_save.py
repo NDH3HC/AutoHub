@@ -54,6 +54,31 @@ def test_open_session_records_fingerprint_and_clean_document(tmp_path: Path) -> 
     assert session.path == tmp_path / "ms.xlsx"
 
 
+def test_open_of_a_non_workbook_raises_a_typed_user_error_and_keeps_the_file(tmp_path: Path) -> None:
+    bogus = tmp_path / "bogus.xlsx"
+    bogus.write_bytes(b"plain text")
+    before = _sha(bogus)
+
+    with pytest.raises(S.SessionOpenError) as info:
+        S.open_session(bogus)
+
+    assert info.value.code == S.ERR_UNREADABLE_WORKBOOK
+    assert "could not be read" in info.value.reason
+    assert _sha(bogus) == before
+
+
+def test_failed_open_keeps_the_previously_open_session(tmp_path: Path) -> None:
+    current = _open(tmp_path)
+    bogus = tmp_path / "bogus.xlsx"
+    bogus.write_bytes(b"plain text")
+
+    with pytest.raises(S.SessionOpenError):
+        S.open_session(bogus)
+
+    assert current.path == tmp_path / "ms.xlsx"
+    assert current.document.is_dirty is False
+
+
 # --- Save ----------------------------------------------------------------------------
 
 def test_save_nothing_to_save_is_refused_and_source_untouched(tmp_path: Path) -> None:
@@ -66,7 +91,7 @@ def test_save_nothing_to_save_is_refused_and_source_untouched(tmp_path: Path) ->
     assert _sha(session.path) == before
 
 
-def test_save_writes_source_with_backup_and_marks_document_saved(tmp_path: Path) -> None:
+def test_save_writes_source_removes_its_backup_and_marks_document_saved(tmp_path: Path) -> None:
     session = _open(tmp_path)
     address = _edit_project(session)
     original_hash = _sha(session.path)
@@ -75,8 +100,8 @@ def test_save_writes_source_with_backup_and_marks_document_saved(tmp_path: Path)
 
     assert result.ok, result.reason
     assert result.saved_cells == 1
-    assert result.backup is not None and result.backup.exists()
-    assert _sha(result.backup) == original_hash, "the backup must hold the pre-save bytes"
+    assert result.backup is None and result.cleanup_warning == ""
+    assert not list(tmp_path.glob("ms.backup_*")), "the temporary backup is removed after a verified Save"
     assert _sha(session.path) != original_hash
     assert _raw_at(session.path, address) == NEW_VALUE
     assert session.document.is_dirty is False
@@ -183,7 +208,8 @@ def test_save_as_existing_destination_needs_overwrite_confirmation(tmp_path: Pat
     accepted = S.save_as(session, existing, allow_overwrite=True)
 
     assert accepted.ok, accepted.reason
-    assert accepted.backup is not None and _sha(accepted.backup) == before
+    assert accepted.backup is None
+    assert not list(tmp_path.glob("existing.backup_*")), "the temporary backup is removed after a verified overwrite"
 
 
 def test_save_as_folder_destination_is_refused(tmp_path: Path) -> None:

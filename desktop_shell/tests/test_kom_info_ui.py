@@ -26,7 +26,15 @@ from app.core.kom.overview import OverviewCandidate, Tier, build_overview
 from app.core.kom.scope_section import ScopeResult
 from app.core.pptx.pptx_detailed_models import SourceRef
 from app.kom_info import pages as P
-from app.kom_info.pages import KoMInfoPage, KoMInfoSession, _ReadWorker
+from app.jobs.office_job import OfficeJobContext, OfficeJobFailure
+from app.kom_info.pages import KoMInfoPage, KoMInfoSession, _read_operation
+
+
+def _run_read(path: Path):  # noqa: ANN202
+    """Run the read operation inline with a context that never cancels; returns the value or raises."""
+    import threading
+
+    return _read_operation(path)(OfficeJobContext(threading.Event(), lambda _text: None))
 from app.testing.module import build_test_module
 
 
@@ -151,37 +159,31 @@ def test_kom_info_page_is_built_by_the_test_module_factory(qapp) -> None:
 def test_loading_shows_progress_and_disables_open_then_restores(qapp) -> None:
     _session, page = _page(qapp)
     try:
-        page._set_reading(True, "Reading KoM presentation...")
+        page._on_read_started("Reading KoM presentation...")
         assert page._progress.isHidden() is False
         assert page._open.isEnabled() is False
         assert page._status.text() == "Reading KoM presentation..."
 
         page._on_read_failed("This KoM presentation could not be read.")
+        page._on_read_finished_state()
         assert page._progress.isHidden() is True
         assert page._open.isEnabled() is True
     finally:
         page.deleteLater()
 
 
-def test_worker_reports_a_concise_failure_for_an_unreadable_file(qapp, tmp_path: Path) -> None:
+def test_read_operation_reports_a_concise_failure_for_an_unreadable_file(qapp, tmp_path: Path) -> None:
     path = tmp_path / "broken.pptx"
     path.write_bytes(b"not a presentation")
-    worker = _ReadWorker(path)
-    failures: list[str] = []
-    worker.signals.failed.connect(failures.append)
-    worker.run()
-    assert failures
-    assert "Traceback" not in failures[0]
+    with pytest.raises(Exception) as caught:
+        _run_read(path)
+    assert "Traceback" not in str(caught.value)
 
 
-def test_worker_success_emits_the_loaded_result(qapp, tmp_path: Path, monkeypatch) -> None:
-    delivered: list[object] = []
-    worker = _ReadWorker(tmp_path / "kom.pptx")
-    worker.signals.finished.connect(delivered.append)
-    monkeypatch.setattr(P, "load_kom", lambda _path: _result("kom.pptx"))
-    worker.run()
-    assert len(delivered) == 1
-    assert delivered[0].source_name == "kom.pptx"
+def test_read_operation_returns_the_loaded_result(qapp, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(P, "load_kom", lambda _path, progress=None: _result("kom.pptx"))
+    result = _run_read(tmp_path / "kom.pptx")
+    assert result.source_name == "kom.pptx"
 
 
 # --- overview values ------------------------------------------------------------------

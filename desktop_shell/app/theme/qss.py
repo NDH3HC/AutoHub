@@ -15,11 +15,18 @@ QToolTip { background: $card_bg; color: $text_primary; border: 1px solid $border
 QWidget#windowRoot { background: transparent; border: none; }
 
 QFrame#titleBar { background: $title_bar_bg; border-bottom: 1px solid $border; }
-QPushButton#historyButton, QPushButton#windowControl, QPushButton#closeControl {
+QPushButton#historyButton, QPushButton#moreButton, QPushButton#pinButton, QPushButton#windowControl, QPushButton#closeControl {
     background: transparent; border: none; border-radius: ${control_radius}px; qproperty-iconColor: $icon;
 }
-QPushButton#historyButton:hover, QPushButton#windowControl:hover { background: $hover_bg; }
-QPushButton#historyButton:pressed, QPushButton#windowControl:pressed { background: $pressed_bg; }
+QPushButton#historyButton:hover, QPushButton#moreButton:hover, QPushButton#pinButton:hover, QPushButton#windowControl:hover { background: $hover_bg; }
+QPushButton#historyButton:pressed, QPushButton#moreButton:pressed, QPushButton#pinButton:pressed, QPushButton#windowControl:pressed { background: $pressed_bg; }
+QMenu#moreMenu {
+    background: $card_bg; color: $text_primary; border: 1px solid $border_strong;
+    border-radius: ${card_radius}px; padding: 5px;
+}
+QMenu#moreMenu::item { background: transparent; padding: 10px 16px 10px 12px; border-radius: ${control_radius}px; }
+QMenu#moreMenu::item:selected { background: $hover_bg; color: $text_primary; }
+QMenu#moreMenu::icon { padding-left: 6px; }
 QPushButton#historyButton:disabled { qproperty-iconColor: $icon_disabled; }
 QPushButton#titleToggle { background: transparent; border: 1px solid transparent; border-radius: ${control_radius}px; qproperty-iconColor: $icon; }
 QPushButton#titleToggle:hover { background: $hover_bg; }
@@ -81,12 +88,12 @@ QPushButton#secondaryButton:hover { background: $hover_bg; }
 QPushButton#secondaryButton:pressed { background: $pressed_bg; }
 QPushButton#secondaryButton:disabled { color: $text_disabled; border: 1px solid $border; }
 QPushButton:focus { border: 1px solid $focus_border; }
-QCheckBox#testCheck { color: $text_primary; spacing: 8px; padding: 2px 0px; }
-QCheckBox#testCheck:disabled { color: $text_disabled; }
-QCheckBox#testCheck::indicator { width: 16px; height: 16px; border: 1px solid $border_strong; border-radius: 3px; background: $input_bg; }
-QCheckBox#testCheck::indicator:hover { border: 1px solid $accent; }
-QCheckBox#testCheck::indicator:checked { background: $accent; border: 1px solid $accent; }
-QCheckBox#testCheck::indicator:disabled { background: $hover_bg; border: 1px solid $border; }
+QCheckBox#testCheck, QCheckBox#settingsCheck { color: $text_primary; spacing: 8px; padding: 2px 0px; }
+QCheckBox#testCheck:disabled, QCheckBox#settingsCheck:disabled { color: $text_disabled; }
+QCheckBox#testCheck::indicator, QCheckBox#settingsCheck::indicator { width: 16px; height: 16px; border: 1px solid $border_strong; border-radius: 3px; background: $input_bg; }
+QCheckBox#testCheck::indicator:hover, QCheckBox#settingsCheck::indicator:hover { border: 1px solid $accent; }
+QCheckBox#testCheck::indicator:checked, QCheckBox#settingsCheck::indicator:checked { background: $accent; border: 1px solid $accent; }
+QCheckBox#testCheck::indicator:disabled, QCheckBox#settingsCheck::indicator:disabled { background: $hover_bg; border: 1px solid $border; }
 QProgressBar#suiteProgress { background: $hover_bg; border: none; border-radius: 3px; min-height: 8px; max-height: 8px; text-align: center; color: transparent; }
 QProgressBar#suiteProgress::chunk { background: $accent; border-radius: 3px; }
 QListWidget#resultRows { background: $card_bg; color: $text_primary; border: 1px solid $border; border-radius: ${card_radius}px; padding: 4px; outline: none; }
@@ -110,6 +117,9 @@ QLineEdit#settingsSearch { background: $input_bg; color: $text_primary; border: 
 QLineEdit#settingsSearch:hover { border: 1px solid $border_strong; }
 QLineEdit#settingsSearch:focus { border: 1px solid $focus_border; }
 QLineEdit#settingsSearch:disabled { color: $text_disabled; border: 1px solid $border; }
+QPushButton#settingsSearchResult { background: transparent; color: $text_secondary; border: none; border-radius: ${surface_radius}px; padding: 6px 10px; text-align: left; }
+QPushButton#settingsSearchResult:hover { background: $hover_bg; color: $text_primary; }
+QPushButton#settingsSearchResult:focus { border: 1px solid $focus_border; }
 QWidget#appearancePage, QWidget#settingsContent { background: $content_bg; }
 QLabel#settingsPageTitle { color: $text_primary; font-size: 24px; font-weight: 600; }
 QFrame#settingsSeparator { background: $border; max-height: 1px; min-height: 1px; border: none; }
@@ -119,7 +129,22 @@ QLabel#settingsCardDescription { color: $text_secondary; }
 QLabel#settingRowTitle { color: $text_primary; }
 QLabel#settingRowDescription { color: $text_secondary; font-size: ${font_size_caption}px; }
 QLabel#settingStateLabel { color: $text_secondary; }
-QDialog#excelPasswordManager { background: $card_bg; }
+QLabel#settingsNotice { color: $text_secondary; font-size: ${font_size_caption}px; padding-left: 26px; }
+QFrame#contentOpenCard { background: $input_bg; border: 1px solid $border; border-radius: ${surface_radius}px; }
+QFrame#contentOpenCard:hover { border: 1px solid $border_strong; }
+QFrame#contentOpenCard[selected="true"] { background: $selected_bg; border: 1px solid $accent; }
+QRadioButton#contentOpenRadio { color: $text_primary; spacing: 8px; padding: 2px 0px; }
+QRadioButton#contentOpenRadio:disabled { color: $text_disabled; }
+QRadioButton#contentOpenRadio::indicator { width: 14px; height: 14px; border: 1px solid $border_strong; border-radius: 7px; background: $input_bg; }
+QRadioButton#contentOpenRadio::indicator:hover { border: 1px solid $accent; }
+QRadioButton#contentOpenRadio::indicator:checked { background: $accent; border: 3px solid $input_bg; }
+QWidget#excelPasswordManager { background: $content_bg; }
+QPushButton#breadcrumbLink { background: transparent; border: none; color: $accent; padding: 0px; }
+QPushButton#breadcrumbLink:hover { color: $text_primary; }
+QLabel#breadcrumbChevron { color: $text_secondary; }
+QLabel#breadcrumbCurrent { color: $text_primary; }
+QFrame#unsavedBar { background: $card_bg; border: 1px solid $border_strong; border-radius: ${card_radius}px; }
+QLabel#unsavedBarText { color: $text_primary; }
 QLabel#passwordDialogTitle { color: $text_primary; font-size: 20px; font-weight: 600; }
 QLabel#passwordDialogDescription { color: $text_secondary; }
 QScrollArea#passwordScroll { background: transparent; border: none; }

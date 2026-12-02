@@ -7,7 +7,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
+from collections.abc import Callable
+
+from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import (
     QApplication,
@@ -35,6 +37,7 @@ from app.core.hw_info.excel_reader import read_excel_hw_info
 from app.core.hw_info.models import HwInfoDataset, HwInfoSourceType
 from app.core.security.excel_password_provider import ConfiguredPasswordProvider
 from app.core.security.credential_store import CredentialStoreError
+from app.jobs.office_job import OfficeJobContext, OfficeJobFailure, OfficeJobRunner
 from app.settings.privacy.credentials import build_excel_password_store
 
 _EXCEL_SUFFIXES = (".xlsx", ".xlsm")
@@ -97,29 +100,17 @@ def read_source(path: Path) -> HwInfoDataset:
     raise HwInfoReadError("Unsupported file type. Choose an Excel workbook (.xlsx, .xlsm) or an email (.eml, .msg).")
 
 
-class _ReadSignals(QObject):
-    finished = Signal(object)
-    failed = Signal(str)
+def _read_operation(path: Path) -> Callable[[OfficeJobContext], HwInfoDataset]:
+    """Runs on a pool thread. Returns the dataset and converts reader errors to user-safe failures."""
 
-
-class _ReadWorker(QRunnable):
-    """Reads one HW source on a pool thread; it returns the dataset and never touches widgets."""
-
-    def __init__(self, path: Path) -> None:
-        super().__init__()
-        self.setAutoDelete(False)
-        self._path = path
-        self.signals = _ReadSignals()
-
-    def run(self) -> None:
+    def operation(ctx: OfficeJobContext) -> HwInfoDataset:
+        ctx.check_cancelled()
         try:
-            dataset = read_source(self._path)
+            return read_source(path)
         except HwInfoReadError as error:
-            self.signals.failed.emit(str(error))
-        except Exception:  # noqa: BLE001 - every failure must clear the reading state
-            self.signals.failed.emit("The HW source could not be read.")
-        else:
-            self.signals.finished.emit(dataset)
+            raise OfficeJobFailure(str(error)) from error
+
+    return operation
 
 
 class HwInfoSession(QObject):
@@ -143,7 +134,12 @@ class HwInfoPage(QWidget):
         super().__init__(parent)
         self.setObjectName("pageCanvas")
         self._session = session
-        self._worker: _ReadWorker | None = None
+        self._runner = OfficeJobRunner(self)
+        self._runner.started.connect(self._on_read_started)
+        self._runner.stageChanged.connect(self._on_read_stage)
+        self._runner.finished.connect(self._on_read_finished_state)
+        self._runner.succeeded.connect(self._on_read_finished)
+        self._runner.failed.connect(self._on_read_failed)
         self._query = ""
 
         self._status = _label("No HW source loaded. Open an Excel workbook or an email file.", "pageDescription", self)
@@ -247,26 +243,35 @@ class HwInfoPage(QWidget):
 
     # --- loading ---------------------------------------------------------------
 
+    @property
+    def is_busy(self) -> bool:
+        return self._runner.is_busy
+
     def _choose_file(self) -> None:
         filename, _ = QFileDialog.getOpenFileName(self, "Select HW source", "", _FILE_FILTER)
-        if not filename or self._worker is not None:
+        if not filename or self.is_busy:
             return
-        self._set_reading(True, self._reading_message(Path(filename)))
-        worker = _ReadWorker(Path(filename))
-        worker.signals.finished.connect(self._on_read_finished)
-        worker.signals.failed.connect(self._on_read_failed)
-        self._worker = worker
-        QThreadPool.globalInstance().start(worker)
+        self._runner.start(
+            _read_operation(Path(filename)),
+            stage=self._reading_message(Path(filename)),
+            failure_message="The HW source could not be read.",
+        )
 
     @staticmethod
     def _reading_message(path: Path) -> str:
         return "Reading Excel workbook..." if path.suffix.lower() in _EXCEL_SUFFIXES else "Reading email..."
 
-    def _set_reading(self, reading: bool, message: str = "") -> None:
-        if reading:
-            self._status.setText(message)
-        self._progress.setVisible(reading)
-        self._open.setEnabled(not reading)
+    def _on_read_stage(self, text: str) -> None:
+        self._status.setText(text)
+
+    def _on_read_started(self, stage: str) -> None:
+        self._status.setText(stage)
+        self._progress.setVisible(True)
+        self._open.setEnabled(False)
+
+    def _on_read_finished_state(self) -> None:
+        self._progress.setVisible(False)
+        self._open.setEnabled(True)
 
     def _show_warnings(self, warnings: tuple[str, ...]) -> None:
         """A short count with the full list in the tooltip, so valid records stay the focus."""
@@ -276,15 +281,11 @@ class HwInfoPage(QWidget):
         self._warnings.setVisible(count > 0)
 
     def _on_read_finished(self, dataset: HwInfoDataset) -> None:
-        self._worker = None
-        self._set_reading(False)
         self._status.setText(f"Loaded {dataset.source_name}")
         self._session.apply(dataset)
 
-    def _on_read_failed(self, message: str) -> None:
-        self._worker = None
-        self._set_reading(False)
-        self._status.setText(message)
+    def _on_read_failed(self, message: object) -> None:
+        self._status.setText(str(message))
 
     # --- table -----------------------------------------------------------------
 

@@ -27,6 +27,7 @@ class ModuleDefinition:
     navigation: tuple[NavigationEntry, ...]
     page_factory: PageFactory | None = None
     show_navigation: bool = True
+    show_in_app_bar: bool = True
 
     def __post_init__(self) -> None:
         if not self.key.strip() or not self.label.strip():

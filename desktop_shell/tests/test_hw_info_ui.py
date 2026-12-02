@@ -20,7 +20,15 @@ from PySide6.QtWidgets import QApplication, QFrame, QLabel, QTableWidget
 
 from app.core.hw_info.dataset import build_dataset
 from app.core.hw_info.models import HwInfoRecord, HwInfoSourceType
-from app.hw_info.pages import HwInfoPage, HwInfoSession, _ReadWorker
+import threading
+
+from app.hw_info.pages import HwInfoPage, HwInfoSession, _read_operation
+from app.jobs.office_job import OfficeJobContext, OfficeJobFailure
+
+
+def _run_read(path: Path):  # noqa: ANN202
+    """Run the read operation inline with a context that never cancels; returns the value or raises."""
+    return _read_operation(path)(OfficeJobContext(threading.Event(), lambda _text: None))
 from app.testing.module import build_test_module
 
 
@@ -118,7 +126,7 @@ def test_existing_test_views_keep_their_keys_and_order() -> None:
 def test_reading_shows_progress_and_disables_open_then_restores_on_failure(qapp, monkeypatch) -> None:
     page = _page(qapp)
     try:
-        page._set_reading(True, "Reading Excel workbook...")
+        page._on_read_started("Reading Excel workbook...")
         qapp.processEvents()
 
         assert page._progress.isHidden() is False
@@ -126,6 +134,7 @@ def test_reading_shows_progress_and_disables_open_then_restores_on_failure(qapp,
         assert page._status.text() == "Reading Excel workbook..."
 
         page._on_read_failed("This workbook is password protected.")
+        page._on_read_finished_state()
 
         assert page._progress.isHidden() is True
         assert page._open.isEnabled() is True
@@ -149,30 +158,21 @@ def test_failed_read_keeps_a_previously_loaded_valid_result(qapp) -> None:
         page.deleteLater()
 
 
-def test_worker_reports_a_user_facing_error_for_an_unsupported_file(qapp, tmp_path: Path) -> None:
+def test_read_operation_reports_a_user_facing_error_for_an_unsupported_file(qapp, tmp_path: Path) -> None:
     path = tmp_path / "notes.txt"
     path.write_text("hello", encoding="utf-8")
-    worker = _ReadWorker(path)
-    failures: list[str] = []
-    worker.signals.failed.connect(failures.append)
-
-    worker.run()
-
-    assert failures and "Unsupported file type" in failures[0]
+    with pytest.raises(OfficeJobFailure, match="Unsupported file type"):
+        _run_read(path)
 
 
-def test_read_worker_success_emits_the_dataset(qapp, tmp_path: Path, monkeypatch) -> None:
+def test_read_operation_returns_the_dataset(qapp, tmp_path: Path, monkeypatch) -> None:
     from app.hw_info import pages as P
 
-    worker = _ReadWorker(tmp_path / "source.xlsx")
-    delivered: list[object] = []
-    worker.signals.finished.connect(delivered.append)
     monkeypatch.setattr(P, "read_source", lambda _path: _dataset())
 
-    worker.run()
+    dataset = _run_read(tmp_path / "source.xlsx")
 
-    assert len(delivered) == 1
-    assert delivered[0].source_name == "workbook.xlsx"
+    assert dataset.source_name == "workbook.xlsx"
 
 
 # --- summary, table and filters -----------------------------------------------------------------------

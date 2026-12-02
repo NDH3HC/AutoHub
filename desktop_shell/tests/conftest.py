@@ -13,6 +13,13 @@ if str(ROOT) not in sys.path:
 
 openpyxl = pytest.importorskip("openpyxl")
 
+from tests.mastersheet_isolation import (  # noqa: E402,F401 - autouse guard and MasterSheet copy fixtures
+    mastersheet_isolation,
+    mastersheet_sample_path,
+    writable_mastersheet_copy,
+    writable_mastersheet_template_copy,
+)
+
 
 @pytest.fixture
 def make_workbook(tmp_path: Path):

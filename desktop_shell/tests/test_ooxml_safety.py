@@ -173,9 +173,11 @@ def test_suspicious_compression_ratio_is_refused() -> None:
 
 def test_duplicate_member_names_are_refused(tmp_path: Path) -> None:
     path = tmp_path / "dup.xlsx"
-    with zipfile.ZipFile(path, "w") as z:
-        z.writestr("xl/workbook.xml", "<a/>")
-        z.writestr("xl/workbook.xml", "<b/>")
+    # Building a duplicate-member archive is deliberate; zipfile warns about it on write.
+    with pytest.warns(UserWarning, match="Duplicate name: 'xl/workbook.xml'"):
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("xl/workbook.xml", "<a/>")
+            z.writestr("xl/workbook.xml", "<b/>")
     with zipfile.ZipFile(path) as archive, pytest.raises(S.OoxmlSafetyError) as info:
         S.check_archive(archive)
     assert info.value.code == "DUPLICATE_MEMBER"

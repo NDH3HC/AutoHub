@@ -22,6 +22,7 @@ from PySide6.QtWidgets import QApplication, QLabel
 from app.core.mastersheet import save_service as S
 from app.core.mastersheet.models import RowType
 from app.core.mastersheet.reader import read_master_sheet
+from app.jobs import office_job as office_job_module
 from app.mastersheet import pages as pages_module
 from app.mastersheet.pages import MasterSheetPage
 from app.mastersheet.view_model import MasterSheetViewModel
@@ -50,7 +51,7 @@ class _SyncPoolModule:
 
 @pytest.fixture(autouse=True)
 def sync_pool(monkeypatch):
-    monkeypatch.setattr(pages_module, "QThreadPool", _SyncPoolModule)
+    monkeypatch.setattr(office_job_module, "QThreadPool", _SyncPoolModule)
 
 
 @pytest.fixture
@@ -112,9 +113,8 @@ def test_open_shows_dynamic_headers_and_hides_header_rows(page, monkeypatch, tmp
     assert page.save_as_button.isEnabled() is True
 
 
-def test_template_is_read_only(page, monkeypatch):
-    _require(TEMPLATE)
-    _open(page, monkeypatch, TEMPLATE)
+def test_template_is_read_only(page, monkeypatch, tmp_path):
+    _open(page, monkeypatch, _copy(TEMPLATE, tmp_path))
     assert list(_editable_positions(page.view_model)) == []
     assert page.save_button.isEnabled() is False
 

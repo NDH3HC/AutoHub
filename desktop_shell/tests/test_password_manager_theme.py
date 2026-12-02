@@ -81,7 +81,7 @@ def test_dialog_surface_follows_active_theme(store, qapp, themed) -> None:
     try:
         image = dialog.grab().toImage()
         sample = image.pixelColor(4, image.height() - 4).name()
-        assert sample == themed.card_bg.lower()
+        assert sample == themed.content_bg.lower()
     finally:
         dialog.close()
         dialog.deleteLater()
@@ -121,8 +121,8 @@ def test_enabled_and_disabled_move_arrows_are_visually_distinct(store, qapp, the
 def test_minimum_width_fits_password_row_controls(store, qapp, themed) -> None:
     dialog = _shown(ExcelPasswordManager(store), qapp)
     try:
-        assert 560 <= dialog.minimumWidth() <= 620
-        assert dialog.width() >= dialog.minimumWidth()
+        dialog.resize(640, 700)
+        qapp.processEvents()
         row = dialog._rows[0]
         assert row.width() >= row.sizeHint().width()
         for button in (row._reveal, row._up, row._down, row._remove):

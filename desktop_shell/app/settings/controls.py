@@ -7,11 +7,13 @@ from collections.abc import Callable
 from PySide6.QtCore import QModelIndex, QPointF, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPaintEvent, QPen
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
     QListView,
+    QRadioButton,
     QStyle,
     QStyledItemDelegate,
     QStyleOptionViewItem,
@@ -19,6 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.core.content_open import ContentOpenMode
 from app.settings.store import THEME_DARK, THEME_LIGHT, THEME_SYSTEM
 from app.shell.widgets import IconLabel, set_flag
 from app.theme.manager import ThemeManager
@@ -145,6 +148,61 @@ class ThemeSelector(QComboBox):
     def _select(self, theme: str) -> None:
         self._set_current(theme)
         self.themeChanged.emit(theme)
+
+
+class ContentOpenSelector(QFrame):
+    """Two mutually exclusive option cards; each card wraps one radio button and emits only on user clicks."""
+
+    modeChanged = Signal(object)
+
+    _OPTIONS = (
+        (ContentOpenMode.MAIN_WINDOW, "Main window"),
+        (ContentOpenMode.NEW_WINDOW, "New window"),
+    )
+
+    def __init__(self, current: ContentOpenMode, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("contentOpenSelector")
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(12)
+        self._group = QButtonGroup(self)
+        self._group.setExclusive(True)
+        self._cards: dict[ContentOpenMode, QFrame] = {}
+        self._buttons: dict[ContentOpenMode, QRadioButton] = {}
+        for mode, label in self._OPTIONS:
+            card = QFrame(self)
+            card.setObjectName("contentOpenCard")
+            card_layout = QHBoxLayout(card)
+            card_layout.setContentsMargins(12, 8, 16, 8)
+            button = QRadioButton(label, card)
+            button.setObjectName("contentOpenRadio")
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.clicked.connect(lambda _checked=False, chosen=mode: self._select(chosen))
+            self._group.addButton(button)
+            card_layout.addWidget(button)
+            row.addWidget(card)
+            self._cards[mode] = card
+            self._buttons[mode] = button
+        row.addStretch(1)
+        self.set_mode(current)
+
+    def mode(self) -> ContentOpenMode:
+        for mode, button in self._buttons.items():
+            if button.isChecked():
+                return mode
+        return ContentOpenMode.MAIN_WINDOW
+
+    def set_mode(self, mode: ContentOpenMode) -> None:
+        """Programmatic update; does not emit `modeChanged`."""
+        self._buttons[mode].setChecked(True)
+        current = self.mode()
+        for option, card in self._cards.items():
+            set_flag(card, "selected", option is current)
+
+    def _select(self, mode: ContentOpenMode) -> None:
+        self.set_mode(mode)
+        self.modeChanged.emit(mode)
 
 
 class SettingRow(QFrame):

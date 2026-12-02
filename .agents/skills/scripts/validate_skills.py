@@ -21,6 +21,16 @@ warnings = []
 skills_found = 0
 
 
+def read_utf8_text(path):
+    """Read a file as UTF-8 (BOM optional); record an error and return None if it is invalid."""
+    try:
+        with open(path, encoding='utf-8-sig') as f:
+            return f.read()
+    except UnicodeDecodeError as error:
+        errors.append(f"{os.path.relpath(path, REPO_ROOT)}: not valid UTF-8 ({error.reason})")
+        return None
+
+
 def validate_frontmatter(skill_dir, content):
     """Validate YAML frontmatter structure."""
     if not content.startswith('---\n'):
@@ -74,8 +84,9 @@ def validate_skill(skill_dir):
 
     skills_found += 1
 
-    with open(skill_md) as f:
-        content = f.read()
+    content = read_utf8_text(skill_md)
+    if content is None:
+        return
 
     # Check line count
     lines = len(content.split('\n'))
@@ -110,9 +121,8 @@ def validate_skill(skill_dir):
     # Optional: playbook should contain a debugging section (CONTRIBUTING asks for debugging table)
     playbook_path = os.path.join(skill_path, 'reference', 'playbook.md')
     if os.path.exists(playbook_path):
-        with open(playbook_path) as pf:
-            playbook_content = pf.read()
-        if 'debugging' not in playbook_content.lower():
+        playbook_content = read_utf8_text(playbook_path)
+        if playbook_content is not None and 'debugging' not in playbook_content.lower():
             warnings.append(f"{skill_dir}: reference/playbook.md has no obvious debugging section (CONTRIBUTING recommends a debugging table)")
 
 
@@ -122,9 +132,11 @@ def validate_skills_index():
     if not os.path.exists(index_path):
         warnings.append("skills_index.json: file not found")
         return
+    index_text = read_utf8_text(index_path)
+    if index_text is None:
+        return
     try:
-        with open(index_path) as f:
-            data = json.load(f)
+        data = json.loads(index_text)
     except json.JSONDecodeError as e:
         errors.append(f"skills_index.json: invalid JSON ({e})")
         return
@@ -180,20 +192,20 @@ def main():
     print(f"Warnings: {len(warnings)}")
 
     if errors:
-        print("\n❌ ERRORS:")
+        print("\nERRORS:")
         for e in errors:
             print(f"  {e}")
 
     if warnings:
-        print("\n⚠️  WARNINGS:")
+        print("\nWARNINGS:")
         for w in warnings:
             print(f"  {w}")
 
     if not errors:
-        print("\n✅ All skills pass validation!")
+        print("\nPASS: All skills pass validation!")
         return 0
     else:
-        print("\n❌ Validation failed!")
+        print("\nFAIL: Validation failed!")
         return 1
 
 

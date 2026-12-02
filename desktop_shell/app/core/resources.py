@@ -20,6 +20,13 @@ def resource_path(name: str) -> Path:
     return resource_dir() / name
 
 
+def packaged_executable() -> Path | None:
+    """The running frozen executable, or None when running from source so no interpreter is ever registered."""
+    if not getattr(sys, "frozen", False):
+        return None
+    return Path(sys.executable).resolve()
+
+
 def set_windows_app_user_model_id(model_id: str = APP_USER_MODEL_ID) -> None:
     """Gives the Windows taskbar a stable identity separate from python.exe; no-op elsewhere."""
     if sys.platform != "win32":

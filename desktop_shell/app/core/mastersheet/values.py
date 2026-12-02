@@ -7,6 +7,7 @@ never formatted text, so the number 1 and the text "1" are different values and 
 from __future__ import annotations
 
 import datetime as _dt
+import math
 import re
 from dataclasses import dataclass
 from typing import Any
@@ -56,6 +57,8 @@ def normalize_edit(text: Any, value_type: ValueType) -> ValueResult:
 
 
 def _normalize_typed(value: Any, value_type: ValueType) -> ValueResult:
+    if isinstance(value, float) and not math.isfinite(value):
+        return _fail("INVALID_NUMBER", "Enter a finite number.")
     if isinstance(value, _dt.datetime):
         value = value.replace(microsecond=0)
         return _ok(value) if value_type is ValueType.DATE else _fail("TYPE_MISMATCH", "Expected a date.")
@@ -87,6 +90,8 @@ def _normalize_number_text(raw: str) -> ValueResult:
         number = float(text)
     except ValueError:
         return _fail("INVALID_NUMBER", "Enter a number.")
+    if not math.isfinite(number):
+        return _fail("INVALID_NUMBER", "Enter a finite number.")
     if number.is_integer() and "." not in text and "e" not in text.casefold():
         return _ok(int(number))
     return _ok(number)

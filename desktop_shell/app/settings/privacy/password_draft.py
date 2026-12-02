@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from app.core.security.credential_store import ExcelPasswordCredentialStore
 
@@ -12,7 +12,7 @@ class DraftRow:
     """One editable row. `credential_id` is None for a row not yet saved."""
 
     credential_id: str | None
-    text: str
+    text: str = field(repr=False)
 
 
 def load_draft(store: ExcelPasswordCredentialStore) -> list[DraftRow]:

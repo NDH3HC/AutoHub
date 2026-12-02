@@ -19,16 +19,9 @@ EXCLUDED_ROW_TYPES = frozenset(
     {RowType.HEADER, RowType.EMPTY, RowType.TEMPLATE, RowType.EXAMPLE, RowType.IMPLEMENTATION, RowType.COMPARISON}
 )
 
-# Structural columns stay in the workbook and model but are never shown in the editor.
+# Explicitly excluded columns; every other detected column is shown.
 _HIDDEN_COLUMN_KEYS = frozenset(
     {"|← past project reference", "general info|no.", "general info|requirement or implementation?"}
-)
-# Workflow columns shown alongside the typed business fields.
-_WORKFLOW_LEAF_PREFIXES = (
-    "[before webflowcreation]",
-    "[after webflowcreation]",
-    "[comparison result]",
-    "[after containercreation]",
 )
 
 
@@ -59,9 +52,7 @@ def header_text(column: MasterSheetColumn) -> str:
 
 
 def is_editor_column(column: MasterSheetColumn) -> bool:
-    if column.key in _HIDDEN_COLUMN_KEYS:
-        return False
-    return column.is_known or column.display_name.casefold().startswith(_WORKFLOW_LEAF_PREFIXES)
+    return column.key not in _HIDDEN_COLUMN_KEYS
 
 
 class MasterSheetViewModel:
